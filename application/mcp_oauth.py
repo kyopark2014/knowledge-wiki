@@ -38,7 +38,7 @@ HTTP_TIMEOUT = 20
 
 @dataclass(frozen=True)
 class OAuthProvider:
-    name: str  # "notion" / "canva"
+    name: str  # e.g. "canva"
     mcp_url: str
     issuer: str
     metadata_url: str

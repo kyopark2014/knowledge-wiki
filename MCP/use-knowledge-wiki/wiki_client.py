@@ -1,9 +1,10 @@
-"""Knowledge Wiki client for MCP (filesystem kit or FastAPI HTTP).
+"""Knowledge Wiki client for MCP (S3 primary, optional HTTP, filesystem).
 
-Modes:
-  1. ``KNOWLEDGE_WIKI_API_URL`` set → HTTP to host ``/api/knowledge-wiki/*``
-     (cookie or ``X-Actor-Id``; local bypass when loopback).
-  2. Else filesystem via ``knowledge_wiki`` kit + ``SESSION_STORAGE_DIR``.
+Modes (priority):
+  1. ``S3_BUCKET`` / ``KNOWLEDGE_WIKI_S3_BUCKET`` → pull ``{user}/knowledge-wiki/``
+     into a local cache, then ``wiki_query``.
+  2. ``KNOWLEDGE_WIKI_API_URL`` → HTTP host (optional; distill only in practice).
+  3. Else filesystem via ``SESSION_STORAGE_DIR`` + kit.
 """
 
 from __future__ import annotations
@@ -21,7 +22,6 @@ from typing import Any
 
 logger = logging.getLogger("use-knowledge-wiki-mcp")
 
-# Workspace rule default vault/wiki account
 DEFAULT_ACTOR_ID = (
     os.environ.get("KNOWLEDGE_WIKI_DEFAULT_ACTOR_ID")
     or os.environ.get("USE_VAULT_DEFAULT_ACTOR_ID")
@@ -29,6 +29,8 @@ DEFAULT_ACTOR_ID = (
 ).strip()
 
 _KIT_CONFIGURED = False
+_S3_PULL_CACHE: dict[str, float] = {}
+_S3_PULL_TTL_SEC = float(os.environ.get("KNOWLEDGE_WIKI_S3_PULL_TTL_SEC") or "30")
 
 
 def resolve_actor_id(actor_id: str = "") -> str:
@@ -50,11 +52,38 @@ def api_base_url() -> str | None:
     return url or None
 
 
+def s3_bucket_name() -> str | None:
+    bucket = (
+        os.environ.get("S3_BUCKET")
+        or os.environ.get("KNOWLEDGE_WIKI_S3_BUCKET")
+        or ""
+    ).strip()
+    return bucket or None
+
+
+def _session_storage_dir() -> str:
+    here = Path(__file__).resolve().parent
+    repo_root = here
+    for candidate in (here, *list(here.parents)[:3]):
+        if (candidate / "knowledge_wiki").is_dir():
+            repo_root = candidate
+            break
+    explicit = (
+        os.environ.get("SESSION_STORAGE_DIR")
+        or os.environ.get("KNOWLEDGE_WIKI_CACHE_DIR")
+        or ""
+    ).strip()
+    if explicit:
+        return explicit
+    if s3_bucket_name():
+        return "/tmp/knowledge-wiki-session"
+    return str(repo_root / "application" / ".session_storage")
+
+
 def _ensure_kit() -> None:
     global _KIT_CONFIGURED
     if _KIT_CONFIGURED:
         return
-    # Dev: MCP/use-knowledge-wiki → repo root; Runtime image: /app/knowledge_wiki
     here = Path(__file__).resolve().parent
     repo_root = here
     for candidate in (here, *list(here.parents)[:3]):
@@ -67,10 +96,8 @@ def _ensure_kit() -> None:
     from knowledge_wiki import configure
     from knowledge_wiki.backend import CallableBackend
 
-    session_root_env = (
-        os.environ.get("SESSION_STORAGE_DIR")
-        or str(repo_root / "application" / ".session_storage")
-    )
+    session_root_env = _session_storage_dir()
+    bucket = s3_bucket_name()
 
     def user_segment(user_id: str | None) -> str:
         raw = (user_id or "default").strip()
@@ -94,7 +121,7 @@ def _ensure_kit() -> None:
         CallableBackend(
             user_segment_fn=user_segment,
             session_root_fn=session_root,
-            s3_bucket_fn=lambda: None,
+            s3_bucket_fn=lambda: bucket,
             bedrock_region_fn=lambda: os.environ.get("AWS_REGION") or "us-west-2",
             sharing_url_fn=lambda: None,
             content_type_fn=lambda _n: "text/markdown",
@@ -105,7 +132,31 @@ def _ensure_kit() -> None:
         )
     )
     _KIT_CONFIGURED = True
-    logger.info("knowledge_wiki kit configured for MCP (session=%s)", session_root_env)
+    logger.info(
+        "knowledge_wiki kit configured (session=%s bucket=%s)",
+        session_root_env,
+        bucket or "(none)",
+    )
+
+
+def _pull_from_s3_if_needed(user_id: str) -> dict[str, Any] | None:
+    bucket = s3_bucket_name()
+    if not bucket:
+        return None
+    now = time.time()
+    last = _S3_PULL_CACHE.get(user_id, 0.0)
+    if now - last < _S3_PULL_TTL_SEC:
+        return {"ok": True, "cached": True}
+    _ensure_kit()
+    from knowledge_wiki.s3_sync import pull_user_wiki_from_s3
+
+    result = pull_user_wiki_from_s3(
+        user_id,
+        bucket=bucket,
+        region=os.environ.get("AWS_REGION") or "us-west-2",
+    )
+    _S3_PULL_CACHE[user_id] = now
+    return result
 
 
 def _http_request(
@@ -127,7 +178,6 @@ def _http_request(
     headers = {
         "Accept": "application/json",
         "X-Actor-Id": user_id,
-        # Local FastAPI session bypass helpers vary; also send plain cookie-ish header.
         "X-User-Id": user_id,
     }
     if body is not None:
@@ -143,14 +193,59 @@ def _http_request(
         raise RuntimeError(f"HTTP {exc.code}: {detail}") from exc
 
 
+def _call_kit(op: str, uid: str, **kwargs: Any) -> Any:
+    _ensure_kit()
+    pull_meta = _pull_from_s3_if_needed(uid)
+    from knowledge_wiki import wiki_query
+
+    if op == "health":
+        payload = wiki_query.health(uid)
+        if pull_meta is not None:
+            payload["s3"] = {
+                "bucket": s3_bucket_name(),
+                "downloaded": pull_meta.get("downloaded"),
+                "cached": pull_meta.get("cached", False),
+            }
+        return payload
+    if op == "tree":
+        return wiki_query.tree(uid)
+    if op == "list":
+        return wiki_query.list_files(
+            uid, prefix=kwargs.get("prefix") or "", ext=kwargs.get("ext") or "md"
+        )
+    if op == "read":
+        return wiki_query.read(uid, kwargs.get("path") or "")
+    if op == "search":
+        return wiki_query.search(
+            uid, kwargs.get("query") or "", limit=int(kwargs.get("limit") or 30)
+        )
+    if op == "grep":
+        return wiki_query.grep(
+            uid, kwargs.get("pattern") or "", limit=int(kwargs.get("limit") or 50)
+        )
+    if op == "graph":
+        return wiki_query.graph(uid, limit=int(kwargs.get("limit") or 200))
+    if op == "distill":
+        raise RuntimeError(
+            "wiki_distill on AgentCore requires a local host distill + S3 publish; "
+            "run Distill in the Knowledge Wiki UI, then retry read tools."
+        )
+    raise ValueError(f"Unknown op: {op}")
+
+
 def call(
     op: str,
     *,
     actor_id: str = "",
     **kwargs: Any,
 ) -> Any:
-    """Dispatch wiki operation via HTTP API or local kit."""
+    """Dispatch wiki operation via S3 cache, HTTP API, or local kit."""
     uid = resolve_actor_id(actor_id)
+
+    # Prefer S3 for AgentCore / when bucket is configured.
+    if s3_bucket_name() and op != "distill":
+        return _call_kit(op, uid, **kwargs)
+
     base = api_base_url()
     if base:
         if op == "health":
@@ -206,7 +301,6 @@ def call(
                     "max_concurrency": kwargs.get("max_concurrency") or 2,
                 },
             )
-            # Host runs distill in background; poll until ready/error.
             deadline = time.time() + float(
                 os.environ.get("KNOWLEDGE_WIKI_DISTILL_TIMEOUT_SEC") or 1800
             )
@@ -230,53 +324,4 @@ def call(
             )
         raise ValueError(f"Unknown op: {op}")
 
-    _ensure_kit()
-    from knowledge_wiki import wiki_query
-    from knowledge_wiki.distill import distill
-
-    if op == "health":
-        return wiki_query.health(uid)
-    if op == "tree":
-        return wiki_query.tree(uid)
-    if op == "list":
-        return wiki_query.list_files(
-            uid, prefix=kwargs.get("prefix") or "", ext=kwargs.get("ext") or "md"
-        )
-    if op == "read":
-        return wiki_query.read(uid, kwargs.get("path") or "")
-    if op == "search":
-        return wiki_query.search(
-            uid, kwargs.get("query") or "", limit=int(kwargs.get("limit") or 30)
-        )
-    if op == "grep":
-        return wiki_query.grep(
-            uid, kwargs.get("pattern") or "", limit=int(kwargs.get("limit") or 50)
-        )
-    if op == "graph":
-        return wiki_query.graph(uid, limit=int(kwargs.get("limit") or 200))
-    if op == "distill":
-        # Distill needs an LLM; filesystem MCP mode uses optional host callback.
-        llm = kwargs.get("llm")
-        if llm is None:
-            raise RuntimeError(
-                "distill requires KNOWLEDGE_WIKI_API_URL (host Bedrock) "
-                "or an injected llm callable"
-            )
-        result = distill(
-            uid,
-            llm=llm,
-            filenames=kwargs.get("filenames"),
-            resolve_limit=int(kwargs.get("resolve_limit") or 10),
-            max_concurrency=int(kwargs.get("max_concurrency") or 2),
-        )
-        return {
-            "ok": True,
-            "wiki_dir": str(result.wiki_dir),
-            "batches": result.batches,
-            "documents_filed": result.documents_filed,
-            "resolved": result.resolved,
-            "failures": result.failures,
-            "pages": list(result.pages.keys()),
-            "changes": result.changes,
-        }
-    raise ValueError(f"Unknown op: {op}")
+    return _call_kit(op, uid, **kwargs)

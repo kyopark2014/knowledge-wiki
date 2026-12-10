@@ -15,7 +15,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 VENDOR = os.path.join(HERE, "vendor", "ext-apps-app-with-deps.js")
-APPS = {"notion-viewer": "Notion"}
+APPS: dict[str, str] = {}
 
 
 def _read(*parts: str) -> str:

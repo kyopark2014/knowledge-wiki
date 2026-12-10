@@ -205,6 +205,31 @@ def knowledge_wiki_api_url(config: dict[str, Any]) -> str:
     )
 
 
+def runtime_environment_variables(config: dict[str, Any]) -> dict[str, str]:
+    """AgentCore Runtime env: S3-backed wiki reads (no public FastAPI required)."""
+    aws_region = config["region"]
+    s3_bucket = (config.get("s3_bucket") or "").strip()
+    env_vars: dict[str, str] = {
+        "AWS_REGION": aws_region,
+        "AWS_DEFAULT_REGION": aws_region,
+        "PROJECT_NAME": config.get("projectName") or "knowledge-wiki",
+        "KNOWLEDGE_WIKI_DEFAULT_ACTOR_ID": (
+            config.get("knowledge_wiki_default_actor_id")
+            or "kyopark2014@gmail.com"
+        ),
+        "SESSION_STORAGE_DIR": "/tmp/knowledge-wiki-session",
+    }
+    if s3_bucket:
+        env_vars["S3_BUCKET"] = s3_bucket
+        env_vars["KNOWLEDGE_WIKI_S3_BUCKET"] = s3_bucket
+    api = knowledge_wiki_api_url(config)
+    if api and "127.0.0.1" not in api and "localhost" not in api:
+        # CloudFront/static CDN is not a wiki API — skip unless clearly an app URL.
+        if "cloudfront.net" not in api.lower():
+            env_vars["KNOWLEDGE_WIKI_API_URL"] = api
+    return env_vars
+
+
 # ============================================================================
 # IAM
 # ============================================================================
@@ -638,16 +663,7 @@ def create_agent_runtime_func(
         print("Error: agent_runtime_role not found in config.json")
         return None
 
-    env_vars = {
-        "AWS_REGION": aws_region,
-        "AWS_DEFAULT_REGION": aws_region,
-        "PROJECT_NAME": config.get("projectName") or "knowledge-wiki",
-        "KNOWLEDGE_WIKI_API_URL": knowledge_wiki_api_url(config),
-        "KNOWLEDGE_WIKI_DEFAULT_ACTOR_ID": (
-            config.get("knowledge_wiki_default_actor_id")
-            or "kyopark2014@gmail.com"
-        ),
-    }
+    env_vars = runtime_environment_variables(config)
 
     try:
         client = boto3.client("bedrock-agentcore-control", region_name=aws_region)
@@ -694,16 +710,7 @@ def update_agent_runtime_func(
         print("Error: agent_runtime_role not found in config.json")
         return None
 
-    env_vars = {
-        "AWS_REGION": aws_region,
-        "AWS_DEFAULT_REGION": aws_region,
-        "PROJECT_NAME": config.get("projectName") or "knowledge-wiki",
-        "KNOWLEDGE_WIKI_API_URL": knowledge_wiki_api_url(config),
-        "KNOWLEDGE_WIKI_DEFAULT_ACTOR_ID": (
-            config.get("knowledge_wiki_default_actor_id")
-            or "kyopark2014@gmail.com"
-        ),
-    }
+    env_vars = runtime_environment_variables(config)
 
     try:
         client = boto3.client("bedrock-agentcore-control", region_name=aws_region)
@@ -848,6 +855,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Created AgentCore Runtime ARN: {arn}")
     if url:
         print(f"MCP URL: {url}")
+    s3_bucket = (config.get("s3_bucket") or "").strip()
+    if s3_bucket:
+        print(f"S3_BUCKET (wiki reads): {s3_bucket}")
 
     if role_arn and arn:
         print("\nInstallation complete!")

@@ -76,8 +76,6 @@ export interface AppConfig {
   default_memory_enabled?: boolean;
   default_llm_gateway_enabled?: boolean;
   llm_gateway_configured?: boolean;
-  notion_connected?: boolean;
-  notion_fresh?: boolean;
 }
 
 export interface DashboardSummary {

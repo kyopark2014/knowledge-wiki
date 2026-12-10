@@ -24,24 +24,19 @@ project_name = "knowledge-wiki"
 region = "us-west-2"
 AGENTCORE_GATEWAY_REGION = "us-west-2"
 AGENTCORE_WEBSEARCH_GATEWAY_NAME = "managed-agent"
-vector_index_name = project_name
 cloudfront_comment = "CloudFront-for-rag-project"
-oai_comment = f"OAI for {vector_index_name}"
+oai_comment = f"OAI for {project_name}"
 LLM_GATEWAY_KEY_SECRET_NAME = f"{project_name}/llm-gateway-key"
 
 sts_client = boto3.client("sts", region_name=region)
 account_id = sts_client.get_caller_identity()["Account"]
 
-knowledge_base_name = project_name
-knowledge_base_role_name = f"role-knowledge-base-for-{project_name}-{region}"
 bucket_name = f"storage-for-rag-project-{account_id}-{region}"
 
 s3_client = boto3.client("s3", region_name=region)
 iam_client = boto3.client("iam", region_name=region)
 secrets_client = boto3.client("secretsmanager", region_name=region)
-opensearch_client = boto3.client("opensearchserverless", region_name=region)
 cloudfront_client = boto3.client("cloudfront", region_name=region)
-bedrock_agent_client = boto3.client("bedrock-agent", region_name=region)
 agentcore_control_client = boto3.client(
     "bedrock-agentcore-control",
     region_name=AGENTCORE_GATEWAY_REGION,
@@ -180,80 +175,6 @@ def delete_cloudfront_oai():
         logger.warning(f"  Error deleting OAI: {e}")
 
 
-def delete_knowledge_base(knowledge_base_id: str) -> None:
-    """Delete a Knowledge Base and its data sources (mirrors installer.py)."""
-    try:
-        try:
-            data_sources = bedrock_agent_client.list_data_sources(
-                knowledgeBaseId=knowledge_base_id,
-                maxResults=100,
-            )
-            for ds in data_sources.get("dataSourceSummaries", []):
-                try:
-                    bedrock_agent_client.delete_data_source(
-                        knowledgeBaseId=knowledge_base_id,
-                        dataSourceId=ds["dataSourceId"],
-                    )
-                    logger.info(f"    ✓ Deleted data source: {ds['dataSourceId']}")
-                except Exception as e:
-                    logger.warning(
-                        f"    Could not delete data source {ds['dataSourceId']}: {e}"
-                    )
-        except Exception as e:
-            logger.debug(f"    Error listing/deleting data sources: {e}")
-
-        bedrock_agent_client.delete_knowledge_base(knowledgeBaseId=knowledge_base_id)
-        logger.info(f"  ✓ Deleted Knowledge Base: {knowledge_base_id}")
-
-        max_wait = 120
-        waited = 0
-        while waited < max_wait:
-            try:
-                kb_response = bedrock_agent_client.get_knowledge_base(
-                    knowledgeBaseId=knowledge_base_id
-                )
-                status = kb_response["knowledgeBase"]["status"]
-                if status == "DELETED":
-                    break
-                time.sleep(5)
-                waited += 5
-            except ClientError as e:
-                if e.response["Error"]["Code"] == "ResourceNotFoundException":
-                    break
-                raise
-
-    except ClientError as e:
-        if e.response["Error"]["Code"] == "ResourceNotFoundException":
-            logger.debug(f"  Knowledge Base {knowledge_base_id} already deleted")
-        else:
-            logger.warning(f"  Could not delete Knowledge Base {knowledge_base_id}: {e}")
-
-
-def delete_knowledge_bases():
-    """Delete Knowledge Bases created by installer."""
-    logger.info("[2/6] Deleting Knowledge Bases")
-
-    try:
-        kb_list = bedrock_agent_client.list_knowledge_bases()
-        kb_to_delete = [
-            kb["knowledgeBaseId"]
-            for kb in kb_list.get("knowledgeBaseSummaries", [])
-            if kb["name"] == knowledge_base_name
-        ]
-
-        if not kb_to_delete:
-            logger.info(f"  No Knowledge Base found with name: {knowledge_base_name}")
-            return
-
-        for kb_id in kb_to_delete:
-            logger.info(f"  Deleting Knowledge Base: {kb_id}")
-            delete_knowledge_base(kb_id)
-
-        logger.info("✓ Knowledge Bases deleted")
-    except Exception as e:
-        logger.error(f"Error deleting Knowledge Bases: {e}")
-
-
 def _empty_s3_bucket(bucket: str):
     """Remove all objects and versions from an S3 bucket."""
     delete_keys = []
@@ -332,72 +253,6 @@ def prompt_yes_no(question: str, default: bool = False) -> bool:
     return response in ("y", "yes")
 
 
-def delete_opensearch_collection():
-    """Delete OpenSearch Serverless collection and policies."""
-    logger.info("[2/6] Deleting OpenSearch collection")
-    
-    try:
-        collection_name = vector_index_name
-        
-        # Get collection ID first
-        try:
-            collections = opensearch_client.list_collections()
-            collection_id = None
-            for collection in collections.get("collectionSummaries", []):
-                if collection["name"] == collection_name:
-                    collection_id = collection["id"]
-                    break
-            
-            if collection_id:
-                # Delete collection using ID
-                opensearch_client.delete_collection(id=collection_id)
-                logger.info(f"  ✓ Deleted collection: {collection_name} (ID: {collection_id})")
-                
-                # Wait for deletion
-                time.sleep(30)
-            else:
-                logger.info(f"  Collection {collection_name} not found")
-                
-        except ClientError as e:
-            if e.response["Error"]["Code"] != "ResourceNotFoundException":
-                logger.warning(f"  Could not delete collection: {e}")
-        
-        # Delete data access policy
-        for data_policy_name in [
-            f"data-{project_name}",
-            f"data-{vector_index_name}",
-        ]:
-            try:
-                opensearch_client.delete_access_policy(
-                    name=data_policy_name,
-                    type="data",
-                )
-                logger.info(f"  ✓ Deleted data access policy: {data_policy_name}")
-            except ClientError as e:
-                if e.response["Error"]["Code"] != "ResourceNotFoundException":
-                    logger.warning(f"  Could not delete data access policy {data_policy_name}: {e}")
-
-        # Delete encryption/network policies
-        policies = [
-            ("network", f"net-{project_name}-{region}"),
-            ("encryption", f"enc-{project_name}-{region}"),
-        ]
-        
-        for policy_type, policy_name in policies:
-            try:
-                opensearch_client.delete_security_policy(
-                    name=policy_name,
-                    type=policy_type
-                )
-                logger.info(f"  ✓ Deleted {policy_type} policy: {policy_name}")
-            except ClientError as e:
-                if e.response["Error"]["Code"] != "ResourceNotFoundException":
-                    logger.warning(f"  Could not delete {policy_type} policy {policy_name}: {e}")
-        
-        logger.info("✓ OpenSearch collection deleted")
-    except Exception as e:
-        logger.error(f"Error deleting OpenSearch collection: {e}")
-
 def _list_all_agentcore_gateways():
     gateways = []
     next_token = None
@@ -435,7 +290,7 @@ def delete_agentcore_memory() -> bool:
     Returns True when memory was deleted or did not exist.
     Returns False when deletion failed.
     """
-    logger.info("[3/6] Deleting AgentCore Memory")
+    logger.info("[1/6] Deleting AgentCore Memory")
 
     memory_name = project_name.replace("-", "_")
     memory_id = None
@@ -488,7 +343,7 @@ def delete_agentcore_websearch_gateway(skip_confirmation: bool = False) -> bool:
     Returns True when the gateway was deleted or did not exist.
     Returns False when the user declined deletion or deletion failed.
     """
-    logger.info("[4/6] Deleting AgentCore managed-agent gateway")
+    logger.info("[2/6] Deleting AgentCore managed-agent gateway")
 
     gateway_id = None
     try:
@@ -569,9 +424,6 @@ def delete_agentcore_websearch_gateway(skip_confirmation: bool = False) -> bool:
 SHARED_API_SECRETS = [
     "openweathermap",
     "tavilyapikey",
-    "notionapikey",
-    "telegramapikey",
-    "discordapikey",
     "slackapikey",
 ]
 
@@ -597,9 +449,9 @@ def delete_llm_gateway_key_secret() -> None:
 def delete_secrets(delete_shared: bool = False):
     """Delete Secrets Manager secrets.
 
-    Shared API secrets (tavily/notion/...) are only deleted when delete_shared is True.
+    Shared API secrets (tavily/slack/...) are only deleted when delete_shared is True.
     """
-    logger.info("[4/6] Deleting secrets")
+    logger.info("[3/6] Deleting secrets")
 
     delete_llm_gateway_key_secret()
 
@@ -625,18 +477,11 @@ def delete_secrets(delete_shared: bool = False):
 def delete_iam_roles(
     delete_agentcore_gateway_role: bool = True,
     delete_agentcore_memory_role: bool = True,
-    delete_knowledge_base_role: bool = True,
 ):
     """Delete IAM roles created by installer."""
-    logger.info("[5/6] Deleting IAM roles")
+    logger.info("[4/6] Deleting IAM roles")
 
-    role_names = []
-    if delete_knowledge_base_role:
-        role_names.append(knowledge_base_role_name)
-    else:
-        logger.info(f"  Keeping Knowledge Base IAM role ({knowledge_base_role_name})")
-
-    role_names.append(f"role-agent-for-{project_name}-{region}")
+    role_names = [f"role-agent-for-{project_name}-{region}"]
 
     if delete_agentcore_memory_role:
         role_names.append(f"role-agentcore-memory-for-{project_name}-{region}")
@@ -682,8 +527,6 @@ def delete_iam_roles(
 def clear_config_json(
     delete_s3_bucket: bool = False,
     delete_cloudfront: bool = False,
-    delete_opensearch: bool = False,
-    delete_knowledge_base: bool = False,
 ):
     """Remove installer-managed fields from application/config.json."""
     config_path = os.path.join(
@@ -697,11 +540,12 @@ def clear_config_json(
         "agentcore_websearch_gateway_id",
         "agentcore_websearch_gateway_url",
         "agentcore_websearch_gateway_role",
+        "knowledge_base_id",
+        "knowledge_base_role",
+        "knowledge_base_name",
+        "collectionArn",
+        "opensearch_url",
     ]
-    if delete_knowledge_base:
-        installer_fields.extend(["knowledge_base_id", "knowledge_base_role"])
-    if delete_opensearch:
-        installer_fields.extend(["collectionArn", "opensearch_url"])
     if delete_s3_bucket:
         installer_fields.extend(["s3_bucket", "s3_arn"])
     if delete_cloudfront:
@@ -766,7 +610,7 @@ def main():
     parser.add_argument(
         "--delete-shared-secrets",
         action="store_true",
-        help="Also delete shared API secrets (tavilyapikey, notionapikey, ...)",
+        help="Also delete shared API secrets (tavilyapikey, slackapikey, ...)",
     )
     args = parser.parse_args()
 
@@ -780,8 +624,6 @@ def main():
     logger.info(f"Region: {region}")
     logger.info(f"Account ID: {account_id}")
     logger.info(f"S3 Bucket: {bucket_name}")
-    logger.info(f"OpenSearch collection: {vector_index_name}")
-    logger.info(f"Knowledge Base: {knowledge_base_name}")
     logger.info("=" * 60)
 
     if not args.yes:
@@ -791,9 +633,7 @@ def main():
         print(f"  Project:  {project_name}")
         print(f"  Region:   {region}")
         print("  Always removed:")
-        print(f"    Knowledge Base:   {knowledge_base_name}")
-        print(f"    OpenSearch:       {vector_index_name}")
-        print("    AgentCore Memory, project IAM roles (KB, agent, agentcore memory)")
+        print("    AgentCore Memory, project IAM roles (agent, agentcore memory)")
         print("  AgentCore gateway: prompted separately (default: keep)")
         print("  Shared API secrets: prompted separately (default: keep)")
         print(f"    ({', '.join(SHARED_API_SECRETS)})")
@@ -818,7 +658,7 @@ def main():
     delete_cloudfront = resolve(args.delete_cloudfront, f"Delete shared CloudFront distribution ({cloudfront_comment})?")
     delete_shared_secrets = resolve(
         args.delete_shared_secrets,
-        "Delete shared API secrets (openweathermap, tavilyapikey, notionapikey, telegramapikey, discordapikey, slackapikey)?",
+        "Delete shared API secrets (openweathermap, tavilyapikey, slackapikey)?",
     )
 
     start_time = time.time()
@@ -832,9 +672,6 @@ def main():
                     rc,
                 )
 
-        delete_knowledge_bases()
-        delete_opensearch_collection()
-
         agentcore_memory_deleted = delete_agentcore_memory()
         agentcore_gateway_deleted = delete_agentcore_websearch_gateway(
             skip_confirmation=args.delete_agentcore_gateway
@@ -843,13 +680,10 @@ def main():
         delete_iam_roles(
             delete_agentcore_gateway_role=agentcore_gateway_deleted,
             delete_agentcore_memory_role=agentcore_memory_deleted,
-            delete_knowledge_base_role=True,
         )
         clear_config_json(
             delete_s3_bucket=delete_s3_bucket,
             delete_cloudfront=delete_cloudfront,
-            delete_opensearch=True,
-            delete_knowledge_base=True,
         )
 
         if delete_s3_bucket:

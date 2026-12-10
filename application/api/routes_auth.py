@@ -309,7 +309,7 @@ class McpOAuthExchangeRequest(BaseModel):
 
 
 # Hosted MCP servers connected through per-user OAuth (see mcp_oauth.py).
-_OAUTH_MCP_MODULES = {"notion": "notion_auth"}
+_OAUTH_MCP_MODULES: dict[str, str] = {}
 
 
 def _oauth_module(name: str):

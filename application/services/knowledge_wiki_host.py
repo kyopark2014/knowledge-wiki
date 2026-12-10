@@ -399,11 +399,22 @@ def _run_distill_job(
         )
         failures = list(result.failures or [])
         ok = not failures or bool(result.pages)
+        s3_publish: dict[str, Any] | None = None
+        if ok or result.pages:
+            try:
+                from knowledge_wiki.s3_sync import publish_user_wiki_to_s3
+
+                s3_publish = publish_user_wiki_to_s3(user_id)
+            except Exception:
+                logger.warning("S3 publish after distill failed", exc_info=True)
+                s3_publish = {"ok": False, "error": "publish_failed"}
         summary = (
             f"증류 완료 · pages {len(result.pages)} · filed {len(result.documents_filed)}"
             f" · resolved {result.resolved}"
             + (f" · failures {len(failures)}" if failures else "")
         )
+        if s3_publish and s3_publish.get("uploaded"):
+            summary += f" · S3 {s3_publish.get('uploaded')} files"
         _update_distill_state(
             user_id,
             status="error" if failures and not result.pages else "ready",
@@ -421,6 +432,7 @@ def _run_distill_job(
                 "failures": failures,
                 "pages": list(result.pages.keys()),
                 "changes": result.changes,
+                "s3_publish": s3_publish,
             },
         )
     except Exception as exc:

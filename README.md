@@ -124,7 +124,7 @@ Anthropic이 [`anthropics/claude-quickstarts` → `managed-agents/knowledge-wiki
 
 ### AWS 관점
 
-비슷한 축: Bedrock Knowledge Base(RAG), AgentCore Memory, AWS Context(그래프). **사전 컴파일 + 출처·충돌 보존**이 위키의 핵심이라, 단일 소스 반복 조회는 KB, **다문서 맥락 종합**은 위키/Context 쪽이 맞습니다.
+비슷한 축: 일반 RAG(Bedrock Knowledge Base 등), AgentCore Memory, AWS Context(그래프). 이 프로젝트는 KB/OpenSearch를 쓰지 않고, **사전 컴파일 + 출처·충돌 보존** 위키로 다문서 맥락을 종합합니다.
 
 ---
 
@@ -209,7 +209,7 @@ def wiki_dir(user_id: str | None) -> Path:
 | `distill.py` | extract→resolve→analyze→organize |
 | `wiki_fs.py` | 그래프 디렉터리·스텁·wikilink·파일 락 |
 | `wiki_query.py` | tree/list/read/search/grep/graph |
-| `prompts/*.md` | Anthropic식 스키마·단계별 시스템 프롬프트 |
+| `prompts/*.md` | 단계별 system 프롬프트(cookbook **역할·순서 참조**, 문구는 직접 재작성) |
 
 다른 프로젝트에서는 `knowledge_wiki/`만 복사하고 부모를 `PYTHONPATH`에 넣으면 됩니다. → [knowledge_wiki/README.md](knowledge_wiki/README.md)
 
@@ -260,7 +260,7 @@ def run_distill(user_id, *, filenames=None, resolve_limit=10, max_concurrency=2)
 |------|------|
 | UI | Settings → Knowledge Wiki 목록 헤더 **Distill** (「등록」 왼쪽) → 진행 팝업 |
 | HTTP | `POST /api/knowledge-wiki/distill` |
-| MCP | `wiki_distill` (호스트 `KNOWLEDGE_WIKI_API_URL`이 있을 때 Bedrock 호출) |
+| MCP | 조회는 AgentCore + S3; 증류는 UI/HTTP에서 실행 후 S3 publish |
 
 UI 소스 변경 후에는 `cd application/web && npm run build` 후 강력 새로고침해야 Distill 버튼이 보입니다.
 
@@ -290,97 +290,121 @@ wiki/*.md (파싱된 본문)
 
 네 단계는 역할이 다릅니다. **쓰는 주체·병렬성·책임 범위**를 나눈 이유가 Anthropic cookbook과 같고, 이 저장소도 같은 순서로 구현합니다 (`knowledge_wiki/prompts/*_system.md`).
 
+#### 프롬프트 출처 (cookbook과의 관계)
+
+[`knowledge_wiki/prompts/`](knowledge_wiki/prompts/)는 [Anthropic Knowledge Wiki 노트북](https://github.com/anthropics/claude-quickstarts/blob/main/managed-agents/knowledge-wiki/distill_documents_into_knowledge_wiki.ipynb)을 **참조하여 직접 재작성**한 것입니다. 노트북 프롬프트를 그대로 복사한 파일이 아닙니다.
+
+| | Anthropic cookbook | 이 저장소 `prompts/` |
+|--|--------------------|----------------------|
+| 무엇을 가져왔나 | Extract → Resolve → Analyze → Organize 역할, `_schema`·출처·CONFLICT·배치(~120k)·resolve limit 같은 **패턴** | 동일 단계명·스키마 개념으로 `*_system.md` / `_schema.md` / `steering.md` 배치 |
+| 프롬프트 형태 | Managed Agents용 **긴** system(도구로 Memory Store를 직접 읽고 씀; deal-room 맥락의 `EXTRACTOR_SYSTEM` 등) | Distill용은 JSON 출력 계약 유지하되 cookbook 방법론(Verify/Enrich 등)을 반영해 재작성 |
+| **ANALYZER vs ANALYST** | Distill의 `ANALYZER_SYSTEM`/`analyzer_system.md`(원문↔위키 검증·보강)와 Ask의 `ANALYST_SYSTEM`(읽기 전용 질의)은 **다른 역할** | Distill → `prompts/analyzer_system.md`; 질의 → MCP `INSTRUCTIONS` + `skills/my-knowledge-wiki/SKILL.md`에 `ANALYST_SYSTEM` 읽기 규칙 반영 |
+| 파일 쓰기 | 에이전트가 샌드박스/Memory Store 도구로 기록 | `distill.py`의 `_apply_*`가 JSON을 파싱해 `wiki/`에 merge |
+| 실행 | Dynamic Workflow + 에이전트 스레드 | 단일 프로세스 + `ThreadPoolExecutor` + Bedrock `llm(system, user)` |
+
+공통으로 모든 LLM 호출은 `llm(system, user) → text`이고, 응답은 JSON만 파싱합니다(`knowledge_wiki/distill.py`).
+
+| 공통 파일 | 역할 |
+|-----------|------|
+| `_schema.md` | Extract user 메시지에 붙는 위키 스키마(폴더·출처·CONFLICT 규칙) |
+| `steering.md` | Extract/Analyze/Organize **system**에 이어 붙는 코퍼스 조향(내구성 있는 사실·언어 유지·문서 스코프 vs entity 등) |
+
 ### Extract
 
 **의미**: 원문(배치)을 읽어 “나중에 검색·인용할 수 있는 사실 단위”로 **처음 기록**하는 단계입니다.
 
-**왜 필요한가**
+**프롬프트**
 
-- 질문할 때마다 PDF/긴 마크다운을 다시 읽으면 비용·지연이 크고, 문서 **간** 관계는 한 청크에 없습니다.
-- 원문을 “데이터”로만 취급하고(프롬프트 인젝션 방어), 추측 없이 위키 스키마에 맞게 구조화해야 이후 단계가 검증·병합을 할 수 있습니다.
+| 구분 | 내용 |
+|------|------|
+| System | [`extractor_system.md`](knowledge_wiki/prompts/extractor_system.md) + [`steering.md`](knowledge_wiki/prompts/steering.md) |
+| User | `Schema:`(`_schema.md`) + `As-of date:`(UTC 오늘) + `Batch documents:`(`===== FILE: name =====` 본문) |
 
-**세부 동작 (이 구현)**
+System 핵심 규칙: 원문은 DATA(인젝션 무시); JSON만 출력(`entities`/`relations`/`metrics`/`open_questions`/`documents_filed`); slug는 소문자·숫자·하이픈; 사실 끝 `[source: … \| as-of: …]`; 추측 금지·공백은 open_questions; body ≤~8k.
 
-1. `wiki/*.md`를 `sources/`로 모은 뒤 글자 수 기준 배치로 나눕니다 (`batch_chars`, 기본 ~120k).
-2. 배치마다 LLM(`extractor_system.md`)을 **병렬** 호출합니다.
-3. JSON으로 `entities` / `relations` / `metrics` / `open_questions`를 받아 파일에 merge합니다.
-   - `entities/<slug>.md` — 회사·사람·토픽 등 공유 노드 (사실마다 `[source: … | as-of: …]`)
-   - `relations/<doc-slug>.md` — 문서별 관계 한 줄씩 `[[a]] | rel | [[b]] | …`
-   - `metrics/<doc-slug>.md` — 수치·기준·기간
-   - `open_questions/<doc-slug>.md` — 원문에 없어 채울 수 없는 공백 (추측 금지)
-4. 슬래그·출처 규칙·본문 길이 제한은 `_schema.md` / extractor 프롬프트를 따릅니다.
+**코드 동작** (`distill` → `_extract_one` / `_apply_extractor`)
 
-**한 줄로**: “문서를 **위키에 처음 입금**한다.” Extract가 부실하면 Resolve·Analyze가 고칠 재료가 없습니다.
+1. `_prepare_sources`: 평면 `wiki/*.md` → `sources/` 복사(또는 `docs/` 폴백).
+2. `batch_chars`(기본 120 000)로 배치 분할 후 `ThreadPoolExecutor`(`max_concurrency`, 기본 4)로 배치 병렬 LLM 호출.
+3. JSON merge:
+   - `entities` → `wiki_fs.write_entity(..., merge=True)` → `entities/<slug>.md`
+   - `relations`/`metrics`/`open_questions` → `wiki_fs.append_lines` → `<subdir>/<doc_slug>.md`
+   - 선택 `index_lines` → `_index.md`에 append
+4. 배치 실패는 `failures`에 넣고, Extract가 전부 실패하면 이후 단계 중단.
+
+**한 줄로**: “문서를 **위키에 처음 입금**한다.”
 
 ### Resolve
 
-**의미**: Extract가 남긴 **open questions** 중 우선순위 높은 것을, 이미 쌓인 위키·소스만으로 **가능한 만큼 메우는** 단계입니다.
+**의미**: Extract가 남긴 **open questions**를, 이미 쌓인 위키·소스만으로 **가능한 만큼 메우는** 단계입니다.
 
-**왜 필요한가**
+**프롬프트**
 
-- Extractor는 배치만 보고 일하기 때문에 “다른 문서에 이미 답이 있는 질문”을 열린 채로 둡니다.
-- 공백을 그대로 두면 질의 에이전트가 추측하거나, 빠진 사실을 ‘없다’고 오해하기 쉽습니다.
-- Resolve는 **새 문서를 발명하지 않고**, 위키/소스에 있는 근거로만 답을 붙입니다 (`resolve_limit`으로 상한).
+| 구분 | 내용 |
+|------|------|
+| System | [`resolver_system.md`](knowledge_wiki/prompts/resolver_system.md) — `{resolve_limit}`을 숫자로 치환(기본 10) |
+| User | `Open questions:`(최대 20개 파일) + `Entity sample:`(entities 최대 30) + `Sources:`(소스 최대 10) |
 
-**세부 동작 (이 구현)**
+System 핵심 규칙: 위키/소스는 DATA; 최대 `resolve_limit`개만 해소; 발명 금지; JSON `resolved` / `unresolvable` / `still_open` / `memories_written`.
 
-1. Extract 이후 **한 번**(단일 호출) 실행합니다.
-2. `open_questions/`·엔티티 샘플·소스 일부를 LLM(`resolver_system.md`)에 넣습니다.
-3. JSON `resolved` → 해당 entity/문서에 사실 줄을 추가하고 질문을 RESOLVED로 표시할 수 있게 합니다.
-4. `unresolvable` / `still_open`은 남깁니다 — 억지로 닫지 않습니다.
+**코드 동작** (`_apply_resolver`)
 
-**한 줄로**: “열린 질문을 **이미 있는 지식으로 회수**한다.” 없으면 열린 채로 둡니다.
+1. Extract 이후 **단일** LLM 호출.
+2. 각 `resolved` 항목: `answer_lines`를 `entity_slug`(없으면 `resolved-answers`) entity에 merge; 해당 `open_questions/<doc_slug>.md`에서 질문 줄에 `— RESOLVED` 표기.
+3. `unresolvable`/`still_open`은 파일에 강제 삭제하지 않음(모델이 남긴 목록만 파싱).
+
+**한 줄로**: “열린 질문을 **이미 있는 지식으로 회수**한다.”
 
 ### Analyze
 
-**의미**: Extract(및 Resolve)가 써 둔 내용을 **원문 배치와 다시 대조**해 보강하고, 모순·위험을 표시하는 단계입니다. 파일 병합·이름 변경은 하지 않습니다(Organizer 몫).
+**의미**: 이미 써 둔 위키를 **원문 배치와 다시 대조**해 보강하고, 모순·위험을 표시합니다. rename/merge/delete는 하지 않습니다.
 
-**왜 필요한가**
+**프롬프트**
 
-- Extract는 “많이 쓰기”에 치우치기 쉽고, 배치 병렬이라 같은 엔티티에 대한 서술이 겹치거나 원문과 어긋날 수 있습니다.
-- 숫자·주장이 문서마다 다르면 섞지 말고 `CONFLICT: A…; B…`로 **양쪽을 보존**해야 실사·지원에 쓸모가 있습니다.
-- Analyzer는 검증·보강 전담이라 Organizer의 전역 정리와 역할이 겹치지 않습니다.
+| 구분 | 내용 |
+|------|------|
+| System | [`analyzer_system.md`](knowledge_wiki/prompts/analyzer_system.md) + `steering.md` |
+| User | `Assigned batch:`(해당 배치 원문) + `Related wiki entities:`(entities 최대 40개 본문) |
 
-**세부 동작 (이 구현)**
+System 핵심 규칙: 검증·보강만; JSON `entity_updates`/`relation_updates`/`metric_updates`/`open_question_updates`/`escalations`/`index_lines`; 모순 시 `CONFLICT: …` 양쪽 보존; 시크릿 금지.
 
-1. Extract와 같이 **배치 병렬**로 LLM(`analyzer_system.md`)을 호출합니다.
-2. 할당 배치 + 관련 `entities/` 샘플을 넣고 JSON을 받습니다.
-   - `entity_updates` / `relation_updates` / `metric_updates` — 본문·줄 **append**
-   - `escalations` — 리스크·CONFLICT 후보
-   - `index_lines` — 카탈로그용 `[[slug]] — …` 초안
-3. 시크릿/자격 증명은 기록하지 않습니다.
+**코드 동작** (`_analyze_one` / `_apply_analyzer`)
 
-**한 줄로**: “입금된 사실을 **원장(원문)과 대사**하고, 틀린/위험한 것은 CONFLICT·escalation으로 표시한다.”
+1. Extract와 동일 배치를 다시 **병렬** 호출.
+2. `append_body` / `append_lines`만 append (`write_entity` 전체 덮어쓰기 없음).
+3. `escalations` → `escalations.md`에 `- …` 줄로 append; `index_lines` → `_index.md` append.
+
+**한 줄로**: “입금된 사실을 **원장(원문)과 대사**한다.”
 
 ### Organize
 
-**의미**: 모든 쓰기 작업이 끝난 뒤 **혼자** 위키 전체를 정리하는 단계입니다. 중복 엔티티 병합, `_index.md` / `SKILL.md` / `escalations.md` 확정, `MOVED TO [[slug]]` 스텁이 여기 있습니다.
+**의미**: 쓰기 작업이 끝난 뒤 **혼자** 위키 전체를 정리합니다(인덱스·SKILL·escalations·중복 병합 스텁).
 
-**왜 필요한가**
+**프롬프트**
 
-- Extract/Analyze는 병렬·문서 단위라 같은 회사·개념이 여러 slug로 갈라지거나 인덱스가 비어 있을 수 있습니다.
-- 질의 에이전트는 `_index.md`의 **Where to start**와 `SKILL.md`로 “어디부터 읽을지”를 알아야 합니다.
-- 병합 시 사실 줄을 지우지 않고, 옛 파일은 스텁만 남겨 **링크·이력을 유지**합니다.
+| 구분 | 내용 |
+|------|------|
+| System | [`organizer_system.md`](knowledge_wiki/prompts/organizer_system.md) + `steering.md` |
+| User | `Current wiki inventory:`(entities/relations/metrics/open_questions 각 파일 앞 2 000자, 최대 60개) + `Current _index.md:` |
 
-**세부 동작 (이 구현)**
+System 핵심 규칙: JSON `index_md`/`skill_md`/`escalations_md`/`merges`/`changes`; merge 시 옛 entity는 `MOVED TO [[canonical]]` 스텁; `_index` 상단 `## Where to start` ≤40줄; 사실 삭제보다 CONFLICT 선호.
 
-1. Extract·Resolve·Analyze **이후 단일** 호출 (`organizer_system.md`).
-2. entities/relations/metrics/open_questions 인벤토리와 현재 `_index.md`를 넣습니다.
-3. JSON으로 다음을 반영합니다.
-   - `index_md` — `## Where to start`(≤40줄) + 카탈로그
-   - `skill_md` — 읽는 법 (Agent Skill 형식)
-   - `escalations_md` — 순위 매긴 red flag
-   - `merges` — `from_slug` → `to_slug`, 옛 파일은 `MOVED TO [[canonical]]`
-4. 끝나면 stub sweep으로 깨진 링크를 정리합니다.
+**코드 동작** (`_apply_organizer`)
 
-**한 줄로**: “위키를 **도서관 목록·이용 안내·서가 정리**까지 끝내 질의 가능한 상태로 만든다.”
+1. Extract·Resolve·Analyze **이후 단일** 호출.
+2. `index_md`/`skill_md`/`escalations_md`가 있으면 해당 파일을 **통째로 덮어씀**.
+3. `merges`: `entities/<from>.md`를 stub으로 교체(canonical 본문 자동 합치기는 모델/`to_slug` 페이지에 위임).
+4. `wiki_fs.sweep_stubs`로 깨진 링크·스텁 후처리; `changes` + sweep 결과를 `DistillResult.changes`에 기록.
+5. 호스트는 distill 성공 후 S3 `/{user}/knowledge-wiki/`로 트리 publish(AgentCore MCP 조회용).
 
-| 단계 | 병렬? | 주 산출 | 하지 않는 것 |
-|------|-------|---------|--------------|
-| Extract | 배치 병렬 | entities·relations·metrics·open_questions 초안 | 전역 병합·인덱스 확정 |
-| Resolve | 단일 | open question 해소 | 없는 사실 발명 |
-| Analyze | 배치 병렬 | 보강·CONFLICT·escalation | rename/merge/delete |
-| Organize | 단일 | `_index`·`SKILL`·`escalations`·merge 스텁 | 원문 재추출 |
+**한 줄로**: “위키를 **목록·이용 안내·서가 정리**까지 끝내 질의 가능한 상태로 만든다.”
+
+| 단계 | 병렬? | System 프롬프트 | User에 넣는 것 | kit가 쓰는 필드 |
+|------|-------|-----------------|----------------|-----------------|
+| Extract | 배치 병렬 | `extractor_system` + steering | schema + as-of + 배치 원문 | entities / relations / metrics / open_questions |
+| Resolve | 단일 | `resolver_system` (`resolve_limit`) | open_q + entity 샘플 + sources | resolved → entity merge + RESOLVED 표기 |
+| Analyze | 배치 병렬 | `analyzer_system` + steering | 배치 원문 + entities 샘플 | `*_updates` append, escalations, index_lines |
+| Organize | 단일 | `organizer_system` + steering | 인벤토리 + `_index.md` | index/skill/escalations 전체 + merges 스텁 |
 
 #### 구현 메모
 
@@ -485,8 +509,9 @@ Filesystem 모드(기본): `SESSION_STORAGE_DIR` + kit. HTTP 모드: `KNOWLEDGE_
 |------|-------------------|-----------|
 | 런타임 | Managed Agents (베타) | FastAPI + 로컬 LangGraph |
 | 증류 | 멀티 에이전트 Dynamic Workflow | 단일 kit + ThreadPool + Bedrock JSON |
+| 프롬프트 | 노트북 인라인 / Managed Agent system(도구 호출형) | `prompts/*` — **역할·순서만 참조**, 문구는 JSON 출력용으로 직접 재작성 |
 | 원본 수집 | EDGAR fetch + normalize | UI 업로드 + FMP OCR |
-| 질의 | Ask 세션이 Memory Store mount | MCP/API/`wiki_query` + Agent Skills |
+| 질의 | Ask 세션이 Memory Store mount | MCP(S3)/API/`wiki_query` + Agent Skills |
 | 재사용 | 노트북 | `knowledge_wiki/` 패키지 복사 |
 
 ## Operation Architecture
@@ -522,7 +547,6 @@ flowchart TB
   subgraph AWS["AWS"]
     BR[Bedrock Runtime]
     S3[(S3)]
-    KB[Knowledge Base]
     MEM[AgentCore Memory]
   end
 
@@ -542,7 +566,6 @@ flowchart TB
   GSI --> SM
   SM --> SK
   TN --> S3
-  SRV --> KB
   SRV --> MEM
 ```
 
@@ -551,7 +574,7 @@ flowchart TB
 | Chat (SSE) | `api/routes_chat.py` → `chat.run_agent` | Task별 스트리밍 대화 |
 | Agent | `langgraph_agent` + MCP/Skills | ReAct 루프, checkpoint |
 | 이미지 | `build_human_message_with_files` | 멀티모달 HumanMessage로 이미지 전달 |
-| RAG 업로드 | `api/routes_rag.py` | 사용자별 S3 업로드 + metadata + Knowledge Base sync ([RAG](#rag)) |
+| Knowledge Wiki | `api/routes_knowledge_wiki.py` + MCP `use-knowledge-wiki` | 문서 업로드·증류·위키 조회 |
 | Memory | Sidebar Memory 토글 + MCP `memory` | AgentCore Memory 저장/조회 |
 
 ## Web UI
@@ -574,7 +597,7 @@ flowchart TB
 | CRUD | `/api/tasks` | Task 생성·수정·삭제 |
 | POST | `/api/tasks/{id}/chat` | SSE 채팅 스트림 |
 | POST | `/api/files/upload` | 이미지 S3 업로드 |
-| POST | `/api/rag/upload` | RAG 문서 업로드·동기화 |
+| * | `/api/knowledge-wiki/*` | Knowledge Wiki 업로드·동기화·증류·조회 |
 | GET | `/api/health` | 헬스체크 |
 
 ### UI에서 설정하는 항목
@@ -600,10 +623,10 @@ application/
 ├── skill.py / skills/        # SKILL.md 기반 스킬
 ├── mcp_config.py / mcp_server_*.py
 ├── task_store.py             # tasks.db
-├── api/                      # routes_auth, chat, config, files, rag, tasks
+├── api/                      # routes_auth, chat, config, files, knowledge_wiki, tasks
 ├── web/                      # React SPA (src/, dist/)
 ├── mcp.list / skills.list
-└── config.json               # (gitignore) AWS·KB·S3·API keys
+└── config.json               # (gitignore) AWS·S3·API keys
 ```
 
 ## Agent Skills
@@ -627,23 +650,18 @@ application/
 
 ```text
 skills/
+├── docx/
+├── last30days/
 ├── pdf/
-│   ├── SKILL.md
-│   └── assets/
-├── pptx/
-│   └── SKILL.md
-└── skill-creator/
-    └── SKILL.md
+├── ppt-translator/
+└── pptx/
 ```
 
-| 스킬 예 | 설명 |
-|---------|------|
-| pdf / docx / xlsx / pptx | 문서 생성·편집 |
-| myslide | AWS 테마 프레젠테이션 |
-| skill-creator | 새 스킬 설계·패키징 |
-| memory-manager | MEMORY.md 기반 워크스페이스 메모리 |
-| retrieve | Knowledge Base RAG |
-| graphify | 지식 그래프 구축·질의 |
+| 스킬 | 설명 |
+|------|------|
+| pdf / docx / pptx | 문서 생성·편집 |
+| ppt-translator | PPT 번역 |
+| last30days | 최근 30일 토픽 리서치 |
 
 동작은 [skill.py](./application/skill.py)의 `SkillManager`가 담당합니다. Web UI Task에서 고른 skill 목록이 `build_skill_prompt()` → 시스템 프롬프트로 전달됩니다.
 
@@ -662,339 +680,57 @@ Builtin tools 예: `execute_code`, `write_file`, `read_file`, `bash`, `upload_fi
 
 ## MCP
 
-선택 MCP는 `mcp_config.load_selected_config` → stdio 또는 AgentCore Gateway(`websearch`, SigV4)로 연결됩니다. 목록은 [application/mcp.list](./application/mcp.list)를 참고하세요.
+핵심 MCP는 [`MCP/use-knowledge-wiki`](MCP/use-knowledge-wiki)입니다. Streamable-HTTP로 동작하며, **Skills over MCP** + **MCP Apps**를 함께 제공합니다. Agent는 원본 문서가 아니라 증류된 `wiki/`를 조회·검색하고, 필요 시 distill을 트리거합니다.
 
-커스텀 서버는 [MCP Python SDK](https://github.com/modelcontextprotocol/python-sdk) **2.1.1+**의 `MCPServer`(`mcp.server.mcpserver`)로 구현되어 있고, Agent 쪽 클라이언트는 `langchain.mcp.MCPAdapter`입니다 (`langchain[mcp]>=1.4.0`, `mcp>=2.1.1`).
+### 특징
 
-대표적인 MCP:
+| 항목 | 내용 |
+|------|------|
+| 역할 | 사용자별 Knowledge Wiki 조회·검색·증류 트리거 |
+| Transport | Streamable-HTTP (`stateless_http`) — 로컬 `:8011` 또는 AgentCore Runtime |
+| Skills | `skill://my-knowledge-wiki/SKILL.md` — 위키 질의 규칙·도구 안내 |
+| MCP Apps | `ui://knowledge-wiki/viewer.html` — tree/list/read/search/grep/graph 결과용 뷰어 |
+| 스코프 | `actor_id`(로그인 사용자)별 세션 위키. 비어 있을 때만 기본값 `kyopark2014@gmail.com` |
 
-- [Tavily](https://github.com/kyopark2014/mcp/blob/main/mcp-tavily.md) — 웹 검색
-- [RAG / knowledge base](https://github.com/kyopark2014/mcp/blob/main/mcp-rag.md) — Bedrock Knowledge Base
-- [web_fetch](https://github.com/kyopark2014/mcp/blob/main/mcp-web-fetch.md) — URL → markdown
-- [Notion](https://github.com/kyopark2014/mcp/blob/main/mcp-notion.md) / Slack / memory 등
-- Skill: korea-weather (기상청 동네예보)
+### 도구
 
-Gateway 기반 웹검색은 [websearch.md](./websearch.md)를 참조하세요.
+| 도구 | 종류 | 동작 |
+|------|------|------|
+| `wiki_health` | tool | 저장소 health |
+| `wiki_distill` | tool | extract → resolve → analyze → organize (호스트 FastAPI + Bedrock 필요) |
+| `wiki_tree` / `wiki_list` / `wiki_read` | apps | 트리·목록·페이지 본문 |
+| `wiki_search` / `wiki_grep` | apps | 전문 검색 / 정규식 검색 |
+| `wiki_graph` | apps | wikilink 그래프(nodes/edges) |
 
-### Context Window Management
+경로는 wiki 상대경로입니다(예: `entities/acme.md`, `_index.md`). Agent는 `_index.md` 또는 `wiki_tree`부터 시작하고, 사실에는 `[source \| as-of]`를 유지하며, 없는 페이지는 추측하지 않습니다. `wiki_distill`은 사용자가 재구성/증류를 요청할 때만 호출합니다.
 
-긴 대화·거대 도구 결과(문서 fetch 등)를 처리하기 위하여 [runtime_agent/langgraph/langgraph_agent.py](./application/langgraph_agent.py)는 **두 계층**으로 컨텍스트를 관리합니다. 도구 출력 크기를 제한하고, 토큰이 임계치 이상이면 Codex처럼 compaction을 수행합니다. checkpointer·UI의 전체 대화는 유지하고, **모델에 넣는 입력만** 줄입니다.
+### 동작 모드
 
 ```text
-call_model 파이프라인
-  sanitize (Bedrock용)
-    → Tool Result Cap          # Codex: ~10k tok, head+tail
-    → thinking sanitize
-    → Codex Compaction         # 토큰 90% 임계치 + handoff 요약
-    → system + messages → LLM
+Agent / MCP client
+        │
+        ▼
+use-knowledge-wiki MCP
+        │
+        ├─ KNOWLEDGE_WIKI_API_URL 있음 → HTTP /api/knowledge-wiki/wiki/* (+ /distill)
+        └─ 없음 (기본)              → SESSION_STORAGE_DIR/{user}/knowledge-wiki/wiki/ (kit)
 ```
 
-| 계층 | 역할 | 기준 |
-|------|------|------|
-| **Tool Result Cap** | 개별 도구 출력 크기 억제 | **~10k tokens**, head+tail middle truncate, **LLM 요약 없음** |
-| **Conversation Compaction** | 대화가 길어질 때 오래된 구간을 handoff 요약으로 접기 | tokens (window의 90%), Codex local 스타일 |
+1. **Filesystem (기본)** — `SESSION_STORAGE_DIR` + `knowledge_wiki` kit로 로컬 wiki를 직접 읽습니다. distill은 LLM이 필요하므로 이 모드만으로는 `wiki_distill`이 실패합니다.
+2. **HTTP** — `KNOWLEDGE_WIKI_API_URL`을 FastAPI base에 두면 조회·검색·distill을 호스트 API로 위임합니다. distill은 POST 후 `/distill/status`를 폴링합니다.
 
-#### Tool Result Cap (Codex local)
-
-Compaction만으로는 **한 턴 안의 거대 `ToolMessage`**(예: `web_fetch`의 `get_raw_text`, MCP 조회 JSON)를 막지 못합니다. OpenAI Codex와 같이 **토큰 예산 + 가운데 truncate(head+tail)** 로 자릅니다. **LLM으로 도구 결과를 요약하지 않습니다.**
-
-참고: [Codex truncate.rs](https://github.com/openai/codex/blob/main/codex-rs/utils/string/src/truncate.rs), 기본 `tool_output_token_limit` ≈ 10,000 tokens.
-
-**기본값**
-
-| 항목 | 상수 | 값 |
-|------|------|-----|
-| 도구 결과 1개 | `TOOL_RESULT_MAX_TOKENS` | **10,000** tokens |
-| 토큰 추정 | `approx_tokens_from_text` | UTF-8 bytes / 4 |
-| 자르기 | `truncate_middle_with_token_budget` | head 50% + tail 50%, 가운데 삭제 |
-| 턴 합산 budget | (없음) | Codex와 같이 **결과마다 독립** cap |
-
-**초과 시 형태**
-
-```text
-Warning: truncated tool output (original token count: N)
-<head>…M tokens truncated…<tail>
-```
-
-마커/`Warning` 헤더는 retained text 예산 바깥에 붙습니다(Codex와 동일).
-
-**삽입 위치**
-
-1. **`_action_node`** — `ToolNode.ainvoke` 직후, state/checkpointer에 넣기 **전** (`_cap_tool_node_result`)
-2. **`call_model`** — Bedrock용 메시지 정규화 후 `cap_tool_messages` 재적용 (옛 체크포인트 방어)
-
-UI/SSE의 `truncate_for_stream`(약 8k)과 **별개**입니다. `tool_call_id`는 유지됩니다.
-
-```python
-# runtime_agent/langgraph/langgraph_agent.py
-TOOL_RESULT_MAX_TOKENS = 10_000
-
-def truncate_middle_with_token_budget(content, *, max_tokens=10_000) -> str: ...
-def cap_tool_messages(messages, *, per_result_max_tokens=10_000) -> list: ...
-def _cap_tool_node_result(result) -> dict: ...
-```
-
-단위 테스트: [runtime_agent/langgraph/test_tool_result_cap.py](./application/test_tool_result_cap.py)  
-(head+tail 보존, 결과별 독립 cap, 요약 헬퍼 부재, 뒤 턴 본문 보존)
-
-#### Conversation Compaction (Codex local)
-
-OpenAI Codex **로컬** compaction을 LangGraph/`call_model`에 맞게 이식했습니다. 대화가 모델 context window의 **약 90%**에 이르면 오래된 구간을 handoff 요약으로 접고, 최근 사용자 발화와 **현재 턴**만 자세히 남깁니다.
-
-참고 모델: [Codex Book — Compaction](https://xjli1972.github.io/the-codex-book-public/ch08-compaction.html), [codex compact.rs](https://github.com/openai/codex/blob/main/codex-rs/core/src/compact.rs)
-
-**기본값**
-
-| 항목 | 상수 | 값 |
-|------|------|-----|
-| 트리거 | `COMPACTION_TRIGGER_FRACTION` | context window의 **90%** |
-| Hard cap | `COMPACTION_HARD_FRACTION` | **95%** (초과 시 retain user 예산 축소) |
-| 최근 user 유지 | `COMPACTION_RETAIN_USER_TOKENS` | **20,000** tokens (newest-first) |
-| 토큰 추정 | `approx_tokens_from_text` | UTF-8 bytes / 4 (Codex `APPROX_BYTES_PER_TOKEN`) |
-| 요약 목표 | `COMPACTION_SUMMARY_TARGET_CHARS` | **8,000** chars |
-| 기본 window | `COMPACTION_DEFAULT_CONTEXT_WINDOW` | **200,000** |
-
-`get_model_context_window(model_id, model_type)`가 모델별로 window를 고릅니다. 예: Claude 1M급 ID → 1,000,000, OpenAI/GPT → 272,000, Nova/Ergo → 300,000, 그 외 → 200,000.
-
-**State 필드** (모델 입력용 메타; UI 메시지 삭제 아님)
-
-| 필드 | 의미 |
-|------|------|
-| `conversation_summary` | 지금까지 접힌 구간의 handoff 요약 텍스트 |
-| `conversation_summary_through` | `messages`에서 이미 요약에 포함된 선두 인덱스 (증분 요약용) |
-
-**모델 입력 레이아웃 (compaction 후)**
-
-1. `[conversation summary]` — Codex식 checkpoint (Progress/Decisions, Constraints, Next steps, Critical data)
-2. 최근 **HumanMessage**들 — ≤20k tokens, newest-first. 오래된 assistant/tool 본문은 verbatim으로 두지 않고 요약에 흡수
-3. **마지막 HumanMessage → 끝까지** (`current_turn_tail`) — 해당 턴의 `AIMessage` / `ToolMessage` 쌍을 **그대로** 유지
-
-3번은 Codex 원본(최근 user만 유지)과 다른 **필수 적응**입니다. Bedrock/LangGraph는 미해결 `tool_calls`↔`ToolMessage` 쌍이 필요하므로, 방금 받은 `use-context` 등 현재 턴 도구 결과를 요약만으로 대체하면 API 오류나 “본문을 못 봤다” 응답이 납니다.
-
-**동작 단계**
-
-1. `estimate_model_input_tokens` — 가능하면 최근 `AIMessage.usage_metadata`를 앵커로 쓰고, 그 이후 메시지만 bytes/4로 가산. 없으면 summary + uncovered tail을 bytes/4로 추정.
-2. `tokens <= 90% * window` — 추가 compact 없이, 이미 요약이 있으면 `summary + retained users + tail` 뷰 유지.
-3. 초과 시 — `conversation_summary_through`부터 **마지막 Human 직전**까지를 `summarize_conversation_segment`로 증분 요약.
-4. `_retain_recent_user_messages` — 마지막 Human 이전의 실제 사용자 발화를 newest-first로 최대 20k tokens 복원.
-5. `through`를 마지막 Human 인덱스로 갱신해 다음 호출에서 같은 구간을 재요약하지 않음.
-6. 요약 실패 시 — 새 summary 없이 retained users + current-turn tail만 유지 (fallback).
-7. 뷰가 95% hard cap을 넘으면 retain user 예산을 줄여 재구성.
-
-```python
-# runtime_agent/langgraph/langgraph_agent.py
-COMPACTION_TRIGGER_FRACTION = 0.90
-COMPACTION_HARD_FRACTION = 0.95
-COMPACTION_RETAIN_USER_TOKENS = 20_000
-
-def approx_tokens_from_text(text) -> int: ...
-def get_model_context_window(model_id=None, model_type=None) -> int: ...
-def estimate_model_input_tokens(messages, *, prior_summary="", prior_through=0) -> int: ...
-def compact_messages_for_model(messages, *, prior_summary="", prior_through=0, context_window=...) -> tuple[list, str, int]: ...
-def summarize_conversation_segment(messages, *, prior_summary="", target_chars=...) -> str | None: ...
-```
-
-단위 테스트: [runtime_agent/langgraph/test_conversation_compaction.py](./application/test_conversation_compaction.py)  
-(트리거 미달 no-op, current-turn tool pair 보존, 증분 요약, fallback, retain user 예산, window 분기)
-
-**Session Storage와의 관계**
-
-- checkpointer(SQLite)에는 **전체 대화 이력**이 남습니다. Codex처럼 `replace_compacted_history`로 UI/롤아웃을 물리 교체하지 않습니다.
-- compaction·cap은 LLM 컨텍스트 관리용이며, 화면 타임라인의 tool 결과 표시와는 별개입니다(SSE는 별도 truncate).
-
-**CloudWatch 로그 키워드**
-
-| 로그 | 의미 |
-|------|------|
-| `tool result truncated (codex middle):` | Tool Result Cap (head+tail) 적용 |
-| `compacted conversation (codex-local):` | 대화 요약 성공 후 모델 뷰 재구성 |
-| `compaction fallback without new summary (codex-local):` | 대화 요약 실패, users+tail만 유지 |
-
-#### 두 계층의 관계 / 업계 대비
-
-| 보호 | 무엇을 줄이는가 | 무엇을 못 막는가 |
-|------|-----------------|------------------|
-| Tool Result Cap (Codex middle) | **개별** tool 결과 크기 (~10k tok) | 오래된 대화 턴 자체 |
-| Conversation Compaction | 오래된 **대화** (요약 + 최근 user) | 한 턴 안의 거대 tool 결과 |
-
-**정상 구성 = Tool Result Cap + Codex Compaction.** 둘 다 `call_model` 경로에서 순서대로 동작합니다. 도구 결과에는 LLM 요약을 쓰지 않고, 대화가 길어질 때만 compaction 요약을 씁니다.
-
-| | Codex (참고) | agent-skills (현재) |
-|--|--------------|---------------------|
-| 대화 압축 트리거 | window **90%** tokens | 동일 |
-| 대화 압축 후 유지 | 최근 user ≤20k tok + summary | 동일 + **current-turn tail** (Bedrock용) |
-| Tool 출력 | ~10k tok, **head+tail**, 요약 없음 | **동일** |
-| History | compaction 시 세션 history 교체 가능 | checkpointer/UI **유지**, 모델 뷰만 압축 |
-
-## Memory
-
-장기 기억은 [Amazon Bedrock AgentCore Memory](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/memory.html)를 사용합니다.
-
-Web UI에서:
-
-1. Task의 **Memory** 토글을 켭니다 → `memory_enabled=true`, 필요 시 MCP `memory` 자동 추가
-2. 대화 종료 후 `save_to_memory`로 short-term event 기록 → strategy가 long-term 추출
-3. Agent는 MCP `recall_memory`(retrieve / list / get)로 조회만 수행
-
-관련 코드: [mcp_server_memory.py](./application/mcp_server_memory.py), [mcp_memory.py](./application/mcp_memory.py), [agentcore_memory.py](./application/agentcore_memory.py)
-
-워크스페이스 Markdown 메모리(`MEMORY.md`, `memory/*.md`)는 `memory-manager` 스킬과 함께 사용할 수 있습니다.
-
-## RAG
-
-Knowledge Base RAG는 **업로드(Web UI / application)** 와 **검색(MCP `kb-retriever` / `kb_retriever`)** 으로 나뉩니다.
-
-| 역할 | 경로 | 설명 |
-|------|------|------|
-| 업로드 API | [routes_rag.py](./application/api/routes_rag.py) | `/api/rag/upload` — 세션 `user_id`로 업로드 |
-| 업로드 오케스트레이션 | [rag_service.py](./application/services/rag_service.py) | S3 적재 + sidecar metadata + KB sync |
-| S3 유틸 | [utils.py](./application/utils.py) | `docs/{projectName}/{user_id}/{file_name}` 키로 업로드 |
-| 검색 MCP | [mcp_server_retrieve.py](./application/mcp_server_retrieve.py), [mcp_retrieve.py](./application/mcp_retrieve.py) | Bedrock `Retrieve` + metadata filter |
-| MCP 등록 | [mcp_config.py](./application/mcp_config.py) (`kb-retriever` → `kb_retriever`) | `AGENTCORE_USER_ID`는 `chat.create_agent()`에서 주입 |
-
-관련 AWS 문서:
-
-- [Connect to Amazon S3 for your knowledge base](https://docs.aws.amazon.com/bedrock/latest/userguide/s3-data-source-connector.html) — `.metadata.json` sidecar
-- [Configure and customize queries and response generation](https://docs.aws.amazon.com/bedrock/latest/userguide/kb-test-config.html) — metadata filtering operators
-- [RetrievalFilter](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_agent-runtime_RetrievalFilter.html) — API 필터 스키마
-
-### 업로드와 S3 경로
-
-로그인 `user_id`(예: Google 이메일 `user@example.com`)가 그대로 사용됩니다.
-
-- 문서: `s3://{bucket}/docs/{projectName}/{user_id}/{file_name}`
-- metadata sidecar: `s3://{bucket}/docs/{projectName}/{user_id}/{file_name}.metadata.json`
-
-Knowledge Base data source는 `docs/{projectName}/` 접두사만 ingestion합니다. 이메일에는 `/`가 없으므로 S3 폴더명과 metadata `owner`, 검색 필터의 `user_id` 포맷이 동일합니다. 업로드 후 Knowledge Base data source sync(`StartIngestionJob`)를 시작합니다.
-
-### Metadata filtering 소개
-
-Bedrock Knowledge Base는 문서와 **같은 경로**에 `{원본파일명}.metadata.json`을 두면, ingestion 시 metadata attribute를 벡터 스토어에 저장합니다. Retrieve 시 `vectorSearchConfiguration.filter`로 이 속성을 필터링할 수 있습니다.
-
-지원 타입: `STRING`, `NUMBER`, `BOOLEAN`, `STRING_LIST`  
-주요 연산자 예:
-
-| 연산자 | 용도 |
-|--------|------|
-| `equals` / `notEquals` | 값 일치 / 불일치 (`notEquals`는 **키가 없는 문서도 포함**) |
-| `listContains` | `STRING_LIST`에 특정 값이 멤버로 포함되는지 |
-| `greaterThan` 등 | 숫자 비교 |
-| `andAll` / `orAll` | 조건 조합 |
-
-`includeForEmbedding: false`이면 metadata는 **필터 전용**이고 임베딩에는 들어가지 않습니다. `true`이면 key-value가 chunk 텍스트에 이어져 임베딩에 반영됩니다.
-
-**중요:** `.metadata.json`이 없는 문서는 해당 attribute가 `false`로 기본 세팅되지 않고 **속성 부재(absent)** 로 취급됩니다.
-
-- `equals: is_confidential = false` → 속성 없는 문서는 **제외**
-- `notEquals: is_confidential = true` → `false`인 문서 **및** 속성이 없는 문서 **포함**
-
-### 현재 적용된 metadata
-
-업로드 시 `rag_service.build_kb_metadata_document()`이 아래 sidecar를 생성합니다. 모든 attribute의 `includeForEmbedding`은 `false`입니다.
-
-```json
-{
-  "metadataAttributes": {
-    "owner": {
-      "value": {
-        "type": "STRING_LIST",
-        "stringListValue": ["user@example.com"]
-      },
-      "includeForEmbedding": false
-    },
-    "team": {
-      "value": { "type": "STRING", "stringValue": "mycompany" },
-      "includeForEmbedding": false
-    },
-    "created_time": {
-      "value": { "type": "NUMBER", "numberValue": 1754120285 },
-      "includeForEmbedding": false
-    },
-    "is_confidential": {
-      "value": { "type": "BOOLEAN", "booleanValue": false },
-      "includeForEmbedding": false
-    }
-  }
-}
-```
-
-| 필드 | 타입 | 기본값 | 비고 |
-|------|------|--------|------|
-| `owner` | `STRING_LIST` | 업로드한 `user_id` 1명 | 여러 owner 등록 가능 |
-| `team` | `STRING` | `mycompany` | |
-| `created_time` | `NUMBER` | Unix epoch(초) | `greaterThan` / `lessThan` 범위 필터 가능 |
-| `is_confidential` | `BOOLEAN` | `false` | 공유/비기밀 문서 구분용 |
-
-실제 Vector Store에 들어간 데이터는 아래와 같습니다. owner, team, created_time, is_confidential이 meta로 등록됩니다.
-
-<img width="916" height="781" alt="image" src="https://github.com/user-attachments/assets/3b6c3909-12b4-4856-a86e-376c88d2f273" />
-
-
-### 현재 적용된 검색 필터
-
-`mcp_retrieve.retrieve()`는 MCP 프로세스 env의 `AGENTCORE_USER_ID`를 읽고, 없으면 검색을 거부합니다.  
-`chat.create_agent()`가 `memory`와 같이 `kb_retriever`에도 `AGENTCORE_USER_ID`를 주입합니다.
-
-현재 기본 필터는 **본인 문서만**:
-
-```json
-{
-  "listContains": {
-    "key": "owner",
-    "value": "user@example.com"
-  }
-}
-```
-
-### 향후 옵션: 비기밀(또는 metadata 없는) 문서
-
-`is_confidential`이 `false`이거나 metadata가 없어 속성이 없는 문서까지 검색하려면 `equals false`가 아니라 `notEquals true`를 사용합니다.
-
-```json
-{
-  "notEquals": {
-    "key": "is_confidential",
-    "value": true
-  }
-}
-```
-
-의미:
-
-- `is_confidential == false` → 포함
-- `is_confidential` 속성 없음 (구버전/수동 업로드) → 포함
-- `is_confidential == true` → 제외
-
-owner 스코프와 함께 쓰려면 `andAll`로 조합합니다.
-
-```json
-{
-  "andAll": [
-    {
-      "listContains": {
-        "key": "owner",
-        "value": "user@example.com"
-      }
-    },
-    {
-      "notEquals": {
-        "key": "is_confidential",
-        "value": true
-      }
-    }
-  ]
-}
-```
+로컬 실행·`config.json` 키·AgentCore 배포는 [### 6) MCP (`use-knowledge-wiki`)](#6-mcp-use-knowledge-wiki)를 참고하세요.
 
 ## 배포하기
 
 ### 인프라
 
+`installer.py`는 Secrets · S3 · Agent IAM · AgentCore Memory · Web Search Gateway · CloudFront를 구성합니다. **OpenSearch / Bedrock Knowledge Base는 생성하지 않습니다.**
+
 ```bash
-sudo yum install python3 python3-pip git docker -y   # EC2 예
 pip install boto3
-git clone https://github.com/kyopark2014/agent-skills
-cd agent-skills && python3 installer.py
+python installer.py
+# MCP Runtime만: python installer.py --use-knowledge-wiki-only
 ```
 
 제거: `python uninstaller.py`
@@ -1005,31 +741,9 @@ cd agent-skills && python3 installer.py
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 ./run_local.sh
-# Docker
-# docker build -t agent-skills . && docker run -p 8501:8501 ...
 ```
 
 컨테이너는 `uvicorn application.server:app --host 0.0.0.0 --port 8501`로 기동하며, 헬스체크는 `GET /api/health`입니다.
-
-## Telegram / Discord
-
-Web UI와 별도로 봇을 실행할 수 있습니다. 동일하게 `chat.run_langgraph_agent`를 호출합니다.
-
-```bash
-cd application
-python telegram_bot.py
-python discord_bot.py
-```
-
-Telegram Token은 [@BotFather](https://t.me/BotFather)에서 발급 후 `installer.py` / Secrets Manager로 등록합니다.
-
-명령 예:
-
-```text
-/start
-/model Claude 4.6 Sonnet
-/mcp
-```
 
 ## 실행 결과
 
@@ -1047,7 +761,6 @@ Skill 생성·실행 예시는 아래와 같습니다.
 
 - [anthropics / skills](https://github.com/anthropics/skills)
 - [Agent Skills](https://agentskills.io/home)
-- [Notion Skills for Claude](https://www.notion.so/notiondevs/Notion-Skills-for-Claude-28da4445d27180c7af1df7d8615723d0)
 - [Claude Code Skills](https://support.claude.com/en/articles/12512176-what-are-skills)
 - [Agent Skills for Strands Agents SDK](https://github.com/aws-samples/sample-strands-agents-agentskills)
 - [Open Agent Skills](https://skills.sh/)

@@ -2,7 +2,6 @@
 
 Sources, per server:
   korea-weather  read from the korea-weather MCP runtime (SigV4, ECS task role)
-  notion-remote  viewer shipped with this app (application/mcp_app_views/)
   use-vault      read from the use-vault MCP runtime (SigV4)
   excalidraw     read from mcp.excalidraw.com (public Streamable HTTP, no auth)
 """
@@ -10,7 +9,6 @@ Sources, per server:
 from __future__ import annotations
 
 import logging
-import os
 import time
 from typing import Any
 
@@ -20,11 +18,8 @@ logger = logging.getLogger("mcp_app_resources")
 
 # Keep short so use-vault UI updates show up quickly after MCP redeploy.
 CACHE_TTL_SECONDS = 30
-VIEWS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "mcp_app_views")
 
 MIME = "text/html;profile=mcp-app"
-
-NOTION_VIEWER_URI = "ui://agent-skills/notion-viewer.html"
 
 # Remote servers: only these URI prefixes may be read through the host.
 # korea-weather accepts the current prefix plus the legacy kma-short-term URI
@@ -37,20 +32,6 @@ _REMOTE_URI_PREFIX = {
 }
 
 _cache: dict[tuple[str, str], tuple[float, dict[str, Any]]] = {}
-
-
-def _local_notion(uri: str) -> dict[str, Any]:
-    if uri != NOTION_VIEWER_URI:
-        raise ValueError(f"Unknown notion-remote resource: {uri}")
-    path = os.path.join(VIEWS_DIR, "dist", "notion-viewer.html")
-    if not os.path.isfile(path):
-        raise ValueError("Notion viewer is not built (run application/mcp_app_views/build.py)")
-    with open(path, "r", encoding="utf-8") as f:
-        html = f.read()
-    return {"html": html, "mimeType": MIME, "meta": {"csp": {}, "prefersBorder": False}}
-
-
-_LOCAL = {"notion-remote": _local_notion}
 
 
 async def _read_remote(server: str, uri: str, user_id: str | None) -> dict[str, Any]:
@@ -85,9 +66,7 @@ async def read(server_name: str, uri: str, user_id: str | None) -> dict[str, Any
     if hit and time.time() - hit[0] < CACHE_TTL_SECONDS:
         return hit[1]
 
-    if server in _LOCAL:
-        resource = _LOCAL[server](uri)
-    elif server in _REMOTE_URI_PREFIX:
+    if server in _REMOTE_URI_PREFIX:
         resource = await _read_remote(server, uri, user_id)
     else:
         raise ValueError(f"No UI resources are served for server: {server_name!r}")

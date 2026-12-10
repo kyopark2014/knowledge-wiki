@@ -16,7 +16,6 @@ _APP_BY_TOOL: dict[str, dict[str, Any]] = {}
 HOST_FETCHED_SERVERS = frozenset(
     {
         "korea-weather",
-        "notion-remote",
         "use-vault",
         "use-knowledge-wiki",
         "excalidraw",
@@ -27,17 +26,6 @@ HOST_FETCHED_SERVERS = frozenset(
 _SERVER_ALIASES = {
     "weather": "korea-weather",
 }
-
-NOTION_IFRAME_TOOLS = frozenset(
-    {
-        "notion-search",
-        "notion-fetch",
-        "notion-list-recent-pages",
-        "notion-list-favorite-pages",
-        "notion-list-private-pages",
-        "notion-list-shared-pages",
-    }
-)
 
 # korea-weather (AgentCore Runtime): chart UI refresh tools.
 WEATHER_IFRAME_TOOLS = frozenset(
@@ -84,9 +72,7 @@ KNOWLEDGE_WIKI_IFRAME_TOOLS = frozenset(
     }
 )
 
-_REMOTE_OAUTH_MCPS: dict[str, tuple[str, frozenset[str]]] = {
-    "notion-remote": ("notion_auth", NOTION_IFRAME_TOOLS),
-}
+_REMOTE_OAUTH_MCPS: dict[str, tuple[str, frozenset[str]]] = {}
 # Servers reached with local AWS credentials / ECS task role (SigV4).
 _IAM_MCPS: dict[str, frozenset[str]] = {
     "use-vault": VAULT_IFRAME_TOOLS,

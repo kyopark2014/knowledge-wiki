@@ -296,9 +296,7 @@ def get_context_acl_user() -> str:
     
 def load_config(mcp_type):
     # Display-name aliases (aligned with agentic-work mcp.list)
-    if mcp_type == "knowledge base":
-        mcp_type = "kb-retriever"
-    elif mcp_type == "aws documentation":
+    if mcp_type == "aws documentation":
         mcp_type = "aws_documentation"
     elif mcp_type == "trade info":
         mcp_type = "trade_info"
@@ -353,20 +351,6 @@ def load_config(mcp_type):
             }
         }
     
-    elif mcp_type == "kb-retriever":
-        return {
-            "mcpServers": {
-                "kb_retriever": {
-                    "command": "python",
-                    "args": [f"{workingDir}/mcp_server_retrieve.py"],
-                    "env": {
-                        "PYTHONPATH": workingDir,
-                        # AGENTCORE_USER_ID is injected at runtime in chat.create_agent()
-                    },
-                }
-            }
-        }
-
     elif mcp_type == "terminal (MAC)":
         return {
             "mcpServers": {
@@ -528,19 +512,6 @@ def load_config(mcp_type):
             }
         }
     
-    elif mcp_type == "notion":
-        return {
-            "mcpServers": {
-                "notionApi": {
-                    "command": "npx",
-                    "args": ["-y", "@notionhq/notion-mcp-server"],
-                    "env": {
-                        "NOTION_TOKEN": utils.notion_api_key
-                    }
-                }
-            }
-        }    
-
     elif mcp_type == "gog":
         return {
             "mcpServers": {
@@ -816,18 +787,6 @@ def load_config(mcp_type):
                     "auth_type": "aws_sigv4",
                     "auth_region": auth_region,
                     "auth_service": "bedrock-agentcore",
-                }
-            }
-        }
-
-    elif mcp_type in ("notion-remote", "notion remote", "notion_remote"):
-        # Notion hosted MCP (OAuth bearer injected per request; see notion_bearer_auth.py).
-        return {
-            "mcpServers": {
-                "notion-remote": {
-                    "type": "streamable_http",
-                    "url": "https://mcp.notion.com/mcp",
-                    "auth_type": "notion_bearer",
                 }
             }
         }

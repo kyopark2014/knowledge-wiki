@@ -58,10 +58,6 @@ colorama
 finance-datareader
 graphviz
 
-# Bots
-python-telegram-bot
-discord.py
-
 # Skills / documents
 PyPDF2
 python-pptx

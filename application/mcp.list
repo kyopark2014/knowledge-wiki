@@ -1,28 +1,7 @@
-use-aws
 websearch
-tavily
-knowledge base
 aws documentation
-trade info
 web_fetch
-image generation
-text_extraction
-filesystem
 memory
-slack
-notion
-gog
-browser-use
-outlook
-obsidian
-pubmed
-chembl
-clinicaltrial
-arxiv-manual
-use-vault
-use-knowledge-wiki
-use-context
-aws-context-mcp
 korea-weather
-notion-remote
 excalidraw
+use-knowledge-wiki

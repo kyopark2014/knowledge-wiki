@@ -2,13 +2,11 @@ import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } f
 import { api } from "../api";
 import { formatBrandTitle } from "../formatBrandTitle";
 import { useTheme } from "../hooks/useTheme";
-import { connectMcpOAuth } from "../mcpOAuth";
 import type { Theme } from "../theme";
 import type { AppConfig, Task } from "../types";
 import { ConfigDrawer } from "./ConfigDrawer";
 import { KnowledgeWikiListModal } from "./KnowledgeWikiListModal";
 import { LlmGatewayModal } from "./LlmGatewayModal";
-import { OAuthMcpFooter } from "./OAuthMcpFooter";
 import { TaskListItem } from "./TaskListItem";
 import {
   AppearanceIcon,
@@ -93,8 +91,6 @@ export function Sidebar({
   const [llmGatewayOpen, setLlmGatewayOpen] = useState(false);
   const [knowledgeWikiOpen, setKnowledgeWikiOpen] = useState(false);
   const [settingsExpanded, setSettingsExpanded] = useState(false);
-  const [notionBusy, setNotionBusy] = useState(false);
-  const [notionError, setNotionError] = useState<string | null>(null);
   const { theme, setTheme } = useTheme();
   const skills = activeTask?.skills ?? config?.default_skills ?? [];
   const mcpServers = activeTask?.mcp_servers ?? config?.default_mcp_servers ?? [];
@@ -421,69 +417,11 @@ export function Sidebar({
           options={config.mcp_servers}
           selected={mcpServers}
           anchorEl={mcpBtnRef.current}
-          onChange={async (next) => {
+          onChange={(next) => {
             if (!activeTask) return;
-            const enablingNotion =
-              next.includes("notion-remote") &&
-              !mcpServers.includes("notion-remote");
-            await onPatchTask(activeTask.id, { mcp_servers: next });
-            if (
-              enablingNotion &&
-              !(config.notion_connected && config.notion_fresh)
-            ) {
-              setNotionError(null);
-              setNotionBusy(true);
-              try {
-                await connectMcpOAuth("notion");
-                if (onRefreshConfig) await onRefreshConfig();
-              } catch (err) {
-                setNotionError(err instanceof Error ? err.message : String(err));
-              } finally {
-                setNotionBusy(false);
-              }
-            }
+            void onPatchTask(activeTask.id, { mcp_servers: next });
           }}
           onClose={handleDrawerClose}
-          footer={
-            mcpServers.includes("notion-remote") ? (
-              <OAuthMcpFooter
-                label="Notion"
-                mcpName="notion-remote"
-                connected={Boolean(config.notion_connected)}
-                fresh={Boolean(config.notion_fresh)}
-                busy={notionBusy}
-                error={notionError}
-                onConnect={async () => {
-                  setNotionError(null);
-                  setNotionBusy(true);
-                  try {
-                    await connectMcpOAuth("notion");
-                    if (onRefreshConfig) await onRefreshConfig();
-                  } catch (err) {
-                    setNotionError(
-                      err instanceof Error ? err.message : String(err),
-                    );
-                  } finally {
-                    setNotionBusy(false);
-                  }
-                }}
-                onDisconnect={async () => {
-                  setNotionError(null);
-                  setNotionBusy(true);
-                  try {
-                    await api.disconnectOAuthMcp("notion");
-                    if (onRefreshConfig) await onRefreshConfig();
-                  } catch (err) {
-                    setNotionError(
-                      err instanceof Error ? err.message : String(err),
-                    );
-                  } finally {
-                    setNotionBusy(false);
-                  }
-                }}
-              />
-            ) : null
-          }
         />
       )}
       {drawer === "model" && config && activeTask && (

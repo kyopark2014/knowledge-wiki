@@ -1,14 +1,18 @@
 {
   "MCP": [
-    "web_fetch",
     "websearch",
     "aws documentation",
+    "web_fetch",
     "memory",
     "korea-weather",
+    "excalidraw",
     "use-knowledge-wiki"
   ],
   "SKILL": [
-    "skill-creator",
-    "korea-weather"
+    "docx",
+    "last30days",
+    "pdf",
+    "ppt-translator",
+    "pptx"
   ]
 }

@@ -684,6 +684,12 @@ def _run_sync_job(user_id: str, *, filenames: list[str] | None = None) -> None:
                     "aggregated": False,
                 },
             )
+            try:
+                from knowledge_wiki.s3_sync import publish_user_wiki_to_s3
+
+                publish_user_wiki_to_s3(user_id)
+            except Exception:
+                logger.warning("S3 publish after partial sync failed", exc_info=True)
         else:
             _update_sync_state(
                 user_id,
@@ -701,6 +707,12 @@ def _run_sync_job(user_id: str, *, filenames: list[str] | None = None) -> None:
                     "aggregated": False,
                 },
             )
+            try:
+                from knowledge_wiki.s3_sync import publish_user_wiki_to_s3
+
+                publish_user_wiki_to_s3(user_id)
+            except Exception:
+                logger.warning("S3 publish after sync failed", exc_info=True)
     finally:
         with _sync_lock:
             _sync_running.discard(key)

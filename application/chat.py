@@ -75,13 +75,11 @@ projectName = config.get("projectName", "es")
 bedrock_region = config.get("region", "ap-northeast-2")
 
 accountId = config.get("accountId")
-knowledge_base_name = config.get("knowledge_base_name")
 s3_bucket = config.get("s3_bucket")
 s3_prefix = "docs"
 s3_image_prefix = "images"
 
 path = config.get('sharing_url', '')
-doc_prefix = "docs/"
 
 model_name = "Claude 5.0 Sonnet"
 model_type = "claude"
@@ -96,7 +94,6 @@ memory_enabled = False
 memory_id = None
 actor_id = None
 session_id = None
-notion_access_token: str | None = None
 
 
 def _llm_gateway_settings() -> tuple[str, str] | None:
@@ -1571,268 +1568,6 @@ def get_summary_of_uploaded_file(file_ref: str, prompt: str = "") -> str:
 
     return f"지원하지 않는 파일 형식입니다: {file_type or '(unknown)'}"
 
-####################### Bedrock Agent #######################
-# RAG using Lambda
-############################################################# 
-def get_rag_prompt(text):
-    # print("###### get_rag_prompt ######")
-    llm = get_chat()
-    # print('model_type: ', model_type)
-    
-    if model_type == "nova":
-        if isKorean(text)==True:
-            system = (
-                "당신의 이름은 서연이고, 질문에 대해 친절하게 답변하는 사려깊은 인공지능 도우미입니다."
-                "다음의 Reference texts을 이용하여 user의 질문에 답변합니다."
-                "모르는 질문을 받으면 솔직히 모른다고 말합니다."
-                "답변의 이유를 풀어서 명확하게 설명합니다."
-            )
-        else: 
-            system = (
-                "You will be acting as a thoughtful advisor."
-                "Provide a concise answer to the question at the end using reference texts." 
-                "If you don't know the answer, just say that you don't know, don't try to make up an answer."
-                "You will only answer in text format, using markdown format is not allowed."
-            )    
-    
-        human = (
-            "Question: {question}"
-
-            "Reference texts: "
-            "{context}"
-        ) 
-        
-    elif model_type == "claude":
-        if isKorean(text)==True:
-            system = (
-                "당신의 이름은 서연이고, 질문에 대해 친절하게 답변하는 사려깊은 인공지능 도우미입니다."
-                "다음의 <context> tag안의 참고자료를 이용하여 상황에 맞는 구체적인 세부 정보를 충분히 제공합니다." 
-                "모르는 질문을 받으면 솔직히 모른다고 말합니다."
-                "답변의 이유를 풀어서 명확하게 설명합니다."
-                "결과는 <result> tag를 붙여주세요."
-            )
-        else: 
-            system = (
-                "You will be acting as a thoughtful advisor."
-                "Here is pieces of context, contained in <context> tags." 
-                "If you don't know the answer, just say that you don't know, don't try to make up an answer."
-                "You will only answer in text format, using markdown format is not allowed."
-                "Put it in <result> tags."
-            )    
-
-        human = (
-            "<question>"
-            "{question}"
-            "</question>"
-
-            "<context>"
-            "{context}"
-            "</context>"
-        )
-
-    prompt = ChatPromptTemplate.from_messages([("system", system), ("human", human)])
-    # print('prompt: ', prompt)
-    
-    rag_chain = prompt | llm
-
-    return rag_chain
-
-bedrock_agent_runtime_client = boto3.client(
-    "bedrock-agent-runtime",
-    region_name=bedrock_region
-)
-knowledge_base_id = config.get('knowledge_base_id')
-number_of_results = 4
-
-
-def s3_uri_to_console_url(uri: str, region: str) -> str:
-    """Open the object in the AWS S3 console (when sharing_url is not configured)."""
-    if not uri or not uri.startswith("s3://"):
-        return ""
-    rest = uri[5:]
-    parts = rest.split("/", 1)
-    bucket = parts[0]
-    key = parts[1] if len(parts) > 1 else ""
-    enc_key = parse.quote(key, safe="")
-    return f"https://{region}.console.aws.amazon.com/s3/object/{bucket}?prefix={enc_key}"
-
-
-def retrieve(query):
-    global knowledge_base_id
-    
-    try:
-        response = bedrock_agent_runtime_client.retrieve(
-            retrievalQuery={"text": query},
-            knowledgeBaseId=knowledge_base_id,
-                retrievalConfiguration={
-                    "vectorSearchConfiguration": {"numberOfResults": number_of_results},
-                },
-            )
-    except ClientError as e:
-        error_code = e.response.get("Error", {}).get("Code", "")
-        
-        # Update knowledge_base_id only when ResourceNotFoundException occurs
-        if error_code == "ResourceNotFoundException":
-            logger.warning(f"ResourceNotFoundException occurred: {e}")
-            logger.info("Attempting to update knowledge_base_id...")
-            
-            bedrock_region_local = config.get('region', 'us-west-2')
-            projectName_local = config.get('projectName')
-
-            # Create bedrock-agent client with same credentials as bedrock-agent-runtime client
-            bedrock_agent_client = boto3.client("bedrock-agent", region_name=bedrock_region_local)
-            knowledge_base_list = bedrock_agent_client.list_knowledge_bases()
-            
-            updated = False
-            for knowledge_base in knowledge_base_list.get("knowledgeBaseSummaries", []):
-                if knowledge_base["name"] == projectName_local:
-                    new_knowledge_base_id = knowledge_base["knowledgeBaseId"]
-                    knowledge_base_id = new_knowledge_base_id
-
-                    config['knowledge_base_id'] = new_knowledge_base_id
-                    with open(config_path, "w", encoding="utf-8") as f:
-                        json.dump(config, f, ensure_ascii=False, indent=4)
-                    
-                    logger.info(f"Updated knowledge_base_id to: {new_knowledge_base_id}")
-                    updated = True
-                    break
-            
-            if updated:
-                # Retry after updating knowledge_base_id
-                try:
-                    response = bedrock_agent_runtime_client.retrieve(
-                        retrievalQuery={"text": query},
-                        knowledgeBaseId=knowledge_base_id,
-                        retrievalConfiguration={
-                            "vectorSearchConfiguration": {"numberOfResults": number_of_results},
-                        },
-                    )
-                    logger.info("Retry successful after updating knowledge_base_id")
-                except Exception as retry_error:
-                    logger.error(f"Retry failed after updating knowledge_base_id: {retry_error}")
-                    raise
-            else:
-                logger.error(f"Could not find knowledge base with name: {projectName_local}")
-                raise
-        else:
-            # Re-raise other errors that are not ResourceNotFoundException
-            logger.error(f"Error retrieving: {e}")
-            raise
-    except Exception as e:
-        # Re-raise other exceptions that are not ClientError
-        logger.error(f"Unexpected error retrieving: {e}")
-        raise
-    
-    # logger.info(f"response: {response}")
-    retrieval_results = response.get("retrievalResults", [])
-    # logger.info(f"retrieval_results: {retrieval_results}")
-
-    json_docs = []
-    for result in retrieval_results:
-        text = url = name = None
-        if "content" in result:
-            content = result["content"]
-            if "text" in content:
-                text = content["text"]
-
-        if "location" in result:
-            location = result["location"]
-            if "s3Location" in location:
-                uri = location["s3Location"]["uri"] if location["s3Location"]["uri"] is not None else ""
-
-                name = uri.split("/")[-1]
-                encoded_name = parse.quote(name)
-                if path:
-                    url = f"{path}/{doc_prefix}{encoded_name}"
-                else:
-                    url = s3_uri_to_console_url(uri, bedrock_region)
-                
-            elif "webLocation" in location:
-                url = location["webLocation"]["url"] if location["webLocation"]["url"] is not None else ""
-                name = "WEB"
-
-        page = None
-        raw_page = (result.get("metadata") or {}).get("x-amz-bedrock-kb-document-page-number")
-        if raw_page is not None:
-            try:
-                # Bedrock KB uses 0-based page numbers; convert to 1-based for display
-                page = int(raw_page) + 1
-            except (TypeError, ValueError):
-                page = raw_page
-
-        reference = {
-            "url": url,
-            "title": name,
-            "from": "RAG",
-        }
-        if page is not None:
-            reference["page"] = page
-
-        json_docs.append({
-            "contents": text,
-            "reference": reference,
-        })
-    logger.info(f"json_docs: {json_docs}")
-
-    return json.dumps(json_docs, ensure_ascii=False)
- 
-def run_rag_with_knowledge_base(query):
-    global reference_docs, contentList
-    reference_docs = []
-    contentList = []
-
-    # retrieve
-    if debug_mode == "Enable":
-        logger.info(f"RAG 검색을 수행합니다. 검색어: {query}")
-
-    json_docs = retrieve(query)    
-    logger.info(f"json_docs: {json_docs}")
-
-    relevant_docs = json.loads(json_docs)
-
-    relevant_context = ""
-    for doc in relevant_docs:
-        relevant_context += f"{doc['contents']}\n\n"
-
-    logger.info(f"{len(relevant_docs)}개의 관련된 문서를 얻었습니다.")
-
-    rag_chain = get_rag_prompt(query)
-                       
-    msg = ""    
-    try: 
-        result = rag_chain.invoke(
-            {
-                "question": query,
-                "context": relevant_context                
-            }
-        )
-        logger.info(f"result: {result}")
-
-        msg = result.content        
-        if msg.find('<result>')!=-1:
-            msg = msg[msg.find('<result>')+8:msg.find('</result>')]        
-               
-    except Exception:
-        err_msg = traceback.format_exc()
-        logger.info(f"error message: {err_msg}")                    
-        raise Exception ("Not able to request to LLM")
-    
-    if relevant_docs:
-        refs = []
-        for doc in relevant_docs:
-            ref = {
-                "title": doc["reference"]["title"],
-                "url": doc["reference"]["url"],
-                "content": doc["contents"],
-            }
-            if doc["reference"].get("page") is not None:
-                ref["page"] = doc["reference"]["page"]
-            refs.append(ref)
-        msg += _format_references_markdown(refs)
-        logger.info(f"ref: {refs}")
-    
-    return msg, reference_docs
-   
 def extract_thinking_tag(response):
     if response.find('<thinking>') != -1:
         status = response[response.find('<thinking>')+10:response.find('</thinking>')]
@@ -1963,44 +1698,8 @@ def get_tool_info(tool_name, tool_content):
     urls = []
     content = ""
     
-    # OpenSearch
-    if tool_name == "SearchIndexTool": 
-        if ":" in tool_content:
-            extracted_json_data = tool_content.split(":", 1)[1].strip()
-            try:
-                json_data = json.loads(extracted_json_data)
-                # logger.info(f"extracted_json_data: {extracted_json_data[:200]}")
-            except json.JSONDecodeError:
-                logger.info("JSON parsing error")
-                json_data = {}
-        else:
-            json_data = {}
-        
-        if "hits" in json_data:
-            hits = json_data["hits"]["hits"]
-            if hits:
-                logger.info(f"hits[0]: {hits[0]}")
-
-            for hit in hits:
-                text = hit["_source"]["text"]
-                metadata = hit["_source"]["metadata"]
-                
-                content += f"{text}\n\n"
-
-                filename = metadata["name"].split("/")[-1]
-                # logger.info(f"filename: {filename}")
-                
-                content_part = text.replace("\n", "")
-                tool_references.append({
-                    "url": metadata["url"], 
-                    "title": filename,
-                    "content": content_part[:100] + "..." if len(content_part) > 100 else content_part
-                })
-                
-        logger.info(f"content: {content}")
-        
     # aws document
-    elif tool_name == "search_documentation":
+    if tool_name == "search_documentation":
         try:
             # tool_content가 리스트인 경우 처리 (예: [{'type': 'text', 'text': '...'}])
             if isinstance(tool_content, list):
@@ -2272,8 +1971,6 @@ def append_tool_guidance_to_prompt(
         parallel_tools.append("tavily_web_search")
     if "websearch" in selected:
         parallel_tools.append("websearch")
-    if "knowledge base" in selected:
-        parallel_tools.append("retrieve")
     if len(parallel_tools) >= 2:
         extras.append(
             f"검색이 필요한 경우에 {', '.join(parallel_tools)}을 이용해 병렬로 조회하세요."
@@ -2351,14 +2048,6 @@ def append_tool_guidance_to_prompt(
             "Bash/execute_code로 대체하지 마세요."
         )
 
-    if selected & {"notion-remote", "notion remote", "notion_remote"}:
-        extras.append(
-            "Notion 작업은 notion-remote MCP 도구를 사용하세요. "
-            "notion-search / notion-fetch / notion-list-*-pages 결과는 채팅에 목록·페이지 UI로 "
-            "표시되므로, 같은 내용을 텍스트로 길게 반복하지 말고 핵심만 요약하세요. "
-            "검색어 입력이나 수정 요청은 사용자의 채팅 메시지로 받습니다."
-        )
-
     if selected & {"excalidraw", "excalidraw-mcp", "excalidraw mcp"}:
         extras.append(
             "다이어그램·스케치는 excalidraw MCP 도구를 사용하세요. "
@@ -2425,12 +2114,9 @@ async def create_agent(
     server_params = langgraph_agent.load_multiple_mcp_server_parameters(mcp_json)
 
     # Pass current user_id to per-user MCP servers via process env
-    # mcp_config registers the retrieve server as "kb_retriever"
     for server_name in (
         "memory",
         "graph memory",
-        "kb_retriever",
-        "kb-retriever",
         "imageGeneration",
         "image_generation",
     ):
@@ -2440,33 +2126,6 @@ async def create_agent(
             env["AGENTCORE_USER_ID"] = user_id
             params["env"] = env
             logger.info(f"{server_name} MCP AGENTCORE_USER_ID={user_id}")
-
-    global notion_access_token
-    notion_token = ""
-    if "notion-remote" in server_params:
-        try:
-            from application import notion_auth
-
-            notion_token = (
-                notion_auth.get_access_token(user_id) or ""
-            ).strip()
-        except Exception as notion_exc:
-            logger.warning("notion-remote token lookup failed: %s", notion_exc)
-        if not notion_token:
-            notion_token = (
-                notion_access_token
-                or os.environ.get("NOTION_REMOTE_ACCESS_TOKEN")
-                or ""
-            ).strip()
-        if notion_token:
-            notion_access_token = notion_token
-            os.environ["NOTION_REMOTE_ACCESS_TOKEN"] = notion_token
-        else:
-            logger.warning(
-                "notion-remote MCP skipped: notion_access_token missing "
-                "(connect Notion in the web UI)"
-            )
-            server_params.pop("notion-remote", None)
 
     from application import mcp_apps_host
 
@@ -2513,15 +2172,6 @@ async def create_agent(
             if getattr(e, "__cause__", None):
                 logger.error(f"  cause: {e.__cause__}")
             logger.info(f"Continuing with remaining MCP servers (tools loaded: {len(tools)})")
-
-    if "notion-remote" in server_params:
-        try:
-            from application import notion_app
-
-            n_notion_apps = notion_app.register_notion_apps()
-            logger.info(f"Registered {n_notion_apps} Notion viewer app(s)")
-        except Exception as notion_app_exc:
-            logger.warning(f"Notion viewer apps skipped: {notion_app_exc}")
 
     tools.extend(skill.get_skill_tools())
 

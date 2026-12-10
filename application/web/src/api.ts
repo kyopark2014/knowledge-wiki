@@ -12,18 +12,6 @@ function fileWithNfcName(file: File): File {
 }
 
 
-export interface RagUploadResult {
-  ok: boolean;
-  file_name: string;
-  s3_key: string;
-  url?: string | null;
-  message: string;
-  sync?: {
-    ingestion_job_id?: string;
-    status?: string;
-  };
-}
-
 export interface FileUploadResult {
   ok: boolean;
   file_name: string;
@@ -231,27 +219,6 @@ export const api = {
     }),
   clearSession: () => request<void>("/api/session", { method: "DELETE" }),
   getConfig: () => request<AppConfig>("/api/config"),
-  getNotionStatus: () =>
-    request<{
-      connected: boolean;
-      fresh: boolean;
-      expires_at?: number | null;
-      updated_at?: string | null;
-    }>("/api/session/notion"),
-  getOAuthMcpAuthorizeUrl: (provider: "notion", write = false) =>
-    request<{ url: string; manual?: boolean }>(
-      `/api/session/${provider}/authorize${write ? "?write=true" : ""}`,
-    ),
-  exchangeOAuthMcp: (provider: "notion", url: string) =>
-    request<{ connected: boolean; fresh: boolean }>(
-      `/api/session/${provider}/exchange`,
-      {
-        method: "POST",
-        body: JSON.stringify({ url }),
-      },
-    ),
-  disconnectOAuthMcp: (provider: "notion") =>
-    request<void>(`/api/session/${provider}`, { method: "DELETE" }),
   getAdminDashboard: () => request<DashboardStats>("/api/admin/dashboard"),
   getLlmGateway: () =>
     request<LlmGatewayConfig>("/api/config/llm-gateway"),
@@ -364,33 +331,6 @@ export const api = {
       `/api/knowledge-wiki/${encodeURIComponent(filename)}`,
       { method: "DELETE" },
     ),
-  uploadToRag: async (file: File): Promise<RagUploadResult> => {
-    uiLog("rag:upload start", { name: file.name, size: file.size });
-    const form = new FormData();
-    form.append("file", file);
-    const res = await fetch("/api/rag/upload", {
-      method: "POST",
-      credentials: "include",
-      body: form,
-    });
-    if (!res.ok) {
-      const text = await res.text();
-      uiError("rag:upload failed", { status: res.status, body: text });
-      let message = text || res.statusText;
-      try {
-        const parsed = JSON.parse(text) as { detail?: string };
-        if (typeof parsed.detail === "string" && parsed.detail) {
-          message = parsed.detail;
-        }
-      } catch {
-        // keep raw text
-      }
-      throw new Error(message);
-    }
-    const data = (await res.json()) as RagUploadResult;
-    uiLog("rag:upload complete", data);
-    return data;
-  },
   uploadFile: async (file: File): Promise<FileUploadResult> => {
     uiLog("file:upload start", { name: file.name, size: file.size, type: file.type });
     const form = new FormData();
