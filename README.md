@@ -747,9 +747,14 @@ pip install -r requirements.txt
 
 ## 실행 결과
 
+Knowledge Wiki 메뉴를 선택하고 나서, 아래와 같이 등록 버튼을 선택한 다음에 사용할 문서를 선택합니다. 이후 OCR을 통해 문서의 내용이 markdown으로 변환됩니다.
+
+<img width="707" height="234" alt="image" src="https://github.com/user-attachments/assets/b0058e8d-d23d-4370-b033-7db0bbd23e10" />
+
 Distill 버튼을 선택하여 아래와 같이 변환을 수행합니다.
 
 <img width="409" height="384" alt="image" src="https://github.com/user-attachments/assets/48123134-5194-42d3-9c4b-c1c89384e29b" />
+
 
 
 ## Reference
