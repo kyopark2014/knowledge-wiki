@@ -1,0 +1,41 @@
+{
+  "metadataAttributes": {
+    "owner": {
+      "value": {
+        "type": "STRING_LIST",
+        "stringListValue": [
+          "ksdyb"
+        ]
+      },
+      "includeForEmbedding": false
+    },
+    "team": {
+      "value": {
+        "type": "STRING",
+        "stringValue": "default"
+      },
+      "includeForEmbedding": false
+    },
+    "created_time": {
+      "value": {
+        "type": "NUMBER",
+        "numberValue": 1796863419
+      },
+      "includeForEmbedding": false
+    },
+    "is_confidential": {
+      "value": {
+        "type": "STRING",
+        "stringValue": "false"
+      },
+      "includeForEmbedding": false
+    },
+    "original_url": {
+      "value": {
+        "type": "STRING",
+        "stringValue": "s3://storage-for-rag-project-262976740991-us-west-2/ksdyb/knowledge-wiki/docs/Entra ID 설정 가이드 (PDF).pdf"
+      },
+      "includeForEmbedding": false
+    }
+  }
+}

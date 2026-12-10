@@ -1,0 +1,41 @@
+{
+  "metadataAttributes": {
+    "owner": {
+      "value": {
+        "type": "STRING_LIST",
+        "stringListValue": [
+          "ksdyb"
+        ]
+      },
+      "includeForEmbedding": false
+    },
+    "team": {
+      "value": {
+        "type": "STRING",
+        "stringValue": "default"
+      },
+      "includeForEmbedding": false
+    },
+    "created_time": {
+      "value": {
+        "type": "NUMBER",
+        "numberValue": 1796946433
+      },
+      "includeForEmbedding": false
+    },
+    "is_confidential": {
+      "value": {
+        "type": "STRING",
+        "stringValue": "false"
+      },
+      "includeForEmbedding": false
+    },
+    "original_url": {
+      "value": {
+        "type": "STRING",
+        "stringValue": "s3://storage-for-rag-project-262976740991-us-west-2/ksdyb/knowledge-wiki/docs/삼성인터넷정기보험(무배당).pdf"
+      },
+      "includeForEmbedding": false
+    }
+  }
+}
