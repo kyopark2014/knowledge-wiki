@@ -747,15 +747,10 @@ pip install -r requirements.txt
 
 ## 실행 결과
 
-Skill 생성·실행 예시는 아래와 같습니다.
+Distill 버튼을 선택하여 아래와 같이 변환을 수행합니다.
 
-<img width="700" alt="image" src="https://github.com/user-attachments/assets/f12b214c-b7c2-407a-84b9-db9dae7fee77" />
+<img width="409" height="384" alt="image" src="https://github.com/user-attachments/assets/48123134-5194-42d3-9c4b-c1c89384e29b" />
 
-<img width="700" alt="image" src="https://github.com/user-attachments/assets/68c680a4-833a-4ab3-85b8-204cc1976106" />
-
-<img width="700" alt="image" src="https://github.com/user-attachments/assets/bb0f3034-dea2-4716-a53a-c2916c17308d" />
-
-<img width="700" alt="image" src="https://github.com/user-attachments/assets/bf6e12b0-658a-4360-b30b-82e19a8a034a" />
 
 ## Reference
 
