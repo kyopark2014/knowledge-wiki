@@ -8,12 +8,16 @@ import argparse
 import json
 import logging
 import os
+import subprocess
 import sys
 import time
+from pathlib import Path
 
 import boto3
 from botocore.exceptions import ClientError
 from bedrock_agentcore.memory import MemoryClient
+
+ROOT = Path(__file__).resolve().parent
 
 # Configuration (must match installer.py)
 project_name = "knowledge-wiki"
@@ -724,8 +728,51 @@ def clear_config_json(
         logger.warning(f"  Could not update {config_path}: {e}")
 
 
+def uninstall_use_knowledge_wiki_mcp(*, yes: bool = False) -> int:
+    """Remove use-knowledge-wiki MCP runtime/ECR/role."""
+    script = ROOT / "MCP" / "use-knowledge-wiki" / "uninstaller.py"
+    logger.info(
+        "[use-knowledge-wiki] Uninstall MCP AgentCore Runtime (%s)", script
+    )
+    if not script.is_file():
+        logger.error("Missing %s", script)
+        return 1
+    cmd = [sys.executable, str(script)]
+    if yes:
+        cmd.append("--yes")
+    result = subprocess.run(cmd, cwd=str(script.parent), check=False)
+    return int(result.returncode)
+
+
 def main():
     """Delete all infrastructure created by installer.py."""
+    parser = argparse.ArgumentParser(
+        description="Delete AWS infrastructure created by installer.py"
+    )
+    parser.add_argument("--yes", action="store_true", help="Skip project-specific confirmation")
+    parser.add_argument(
+        "--use-knowledge-wiki-only",
+        action="store_true",
+        help="Delete only the use-knowledge-wiki MCP AgentCore runtime.",
+    )
+    parser.add_argument(
+        "--skip-use-knowledge-wiki",
+        action="store_true",
+        help="Skip use-knowledge-wiki MCP cleanup (infra only).",
+    )
+    parser.add_argument("--delete-agentcore-gateway", action="store_true")
+    parser.add_argument("--delete-s3-bucket", action="store_true")
+    parser.add_argument("--delete-cloudfront", action="store_true")
+    parser.add_argument(
+        "--delete-shared-secrets",
+        action="store_true",
+        help="Also delete shared API secrets (tavilyapikey, notionapikey, ...)",
+    )
+    args = parser.parse_args()
+
+    if args.use_knowledge_wiki_only:
+        raise SystemExit(uninstall_use_knowledge_wiki_mcp(yes=args.yes))
+
     logger.info("=" * 60)
     logger.info("Starting AWS Infrastructure Cleanup")
     logger.info("=" * 60)
@@ -736,20 +783,6 @@ def main():
     logger.info(f"OpenSearch collection: {vector_index_name}")
     logger.info(f"Knowledge Base: {knowledge_base_name}")
     logger.info("=" * 60)
-
-    parser = argparse.ArgumentParser(
-        description="Delete AWS infrastructure created by installer.py"
-    )
-    parser.add_argument("--yes", action="store_true", help="Skip project-specific confirmation")
-    parser.add_argument("--delete-agentcore-gateway", action="store_true")
-    parser.add_argument("--delete-s3-bucket", action="store_true")
-    parser.add_argument("--delete-cloudfront", action="store_true")
-    parser.add_argument(
-        "--delete-shared-secrets",
-        action="store_true",
-        help="Also delete shared API secrets (tavilyapikey, notionapikey, ...)",
-    )
-    args = parser.parse_args()
 
     if not args.yes:
         print("\n" + "=" * 60)
@@ -790,6 +823,15 @@ def main():
 
     start_time = time.time()
     try:
+        if not args.skip_use_knowledge_wiki:
+            rc = uninstall_use_knowledge_wiki_mcp(yes=True)
+            if rc != 0:
+                logger.warning(
+                    "use-knowledge-wiki MCP uninstall returned %s; "
+                    "continuing with app stack cleanup",
+                    rc,
+                )
+
         delete_knowledge_bases()
         delete_opensearch_collection()
 

@@ -18,6 +18,10 @@ from knowledge_wiki.paths import docs_dir, wiki_dir
 logger = logging.getLogger("knowledge_wiki.distill")
 
 LLMCall = Callable[[str, str], str]  # (system, user) -> text
+# phase id, human message, optional extras (batches, pct, ...)
+ProgressFn = Callable[[str, str, dict[str, Any]], None]
+
+DISTILL_PHASES: tuple[str, ...] = ("extract", "resolve", "analyze", "organize")
 
 _JSON_FENCE_RE = re.compile(r"```(?:json)?\s*([\s\S]*?)```", re.IGNORECASE)
 
@@ -89,12 +93,14 @@ def _batch_docs(docs: list[Path], batch_chars: int) -> list[list[Path]]:
 
 
 def _prepare_sources(user_id: str, root: Path) -> list[Path]:
-    """Copy flat wiki/*.md document pages into sources/ for distill input."""
+    """Copy flat wiki/*.md document pages into sources/ for distill input.
+
+    Always refreshes/promotes new top-level wiki markdown into ``sources/``.
+    Distill itself still re-runs the full pipeline over **all** sources (not
+    incremental-only-new); callers may pass ``filenames`` to narrow scope.
+    """
     sources = root / "sources"
     sources.mkdir(parents=True, exist_ok=True)
-    existing = wiki_fs.source_documents(root)
-    if existing and all(p.parent == sources for p in existing):
-        return existing
 
     # Promote top-level document markdown (Phase 1 outputs) into sources/
     skip = {"_schema.md", "_index.md", "SKILL.md", "escalations.md"}
@@ -103,25 +109,25 @@ def _prepare_sources(user_id: str, root: Path) -> list[Path]:
         if path.name in skip or path.name.startswith("_"):
             continue
         dest = sources / path.name
-        if not dest.is_file():
-            dest.write_bytes(path.read_bytes())
+        # Copy (or refresh) so newly uploaded/synced docs are included.
+        dest.write_bytes(path.read_bytes())
         promoted.append(dest)
 
-    # Also allow docs/*.txt|md as fallback
+    # Also allow docs/*.txt|md as fallback when no wiki/*.md yet
     if not promoted:
         ddir = docs_dir(user_id)
         for path in sorted(ddir.iterdir()):
             if path.suffix.lower() not in {".md", ".txt", ".text", ".markdown"}:
                 continue
             dest = sources / f"{path.stem}.md"
-            if not dest.is_file():
-                text = path.read_text(encoding="utf-8", errors="replace")
-                header = (
-                    f"[SOURCE: upload | file: {path.name} | as-of: {_now_date()}]\n\n"
-                )
-                dest.write_text(header + text, encoding="utf-8")
+            text = path.read_text(encoding="utf-8", errors="replace")
+            header = (
+                f"[SOURCE: upload | file: {path.name} | as-of: {_now_date()}]\n\n"
+            )
+            dest.write_text(header + text, encoding="utf-8")
             promoted.append(dest)
-    return promoted
+
+    return promoted or wiki_fs.source_documents(root)
 
 
 def _apply_extractor(root: Path, payload: dict[str, Any]) -> list[str]:
@@ -274,8 +280,18 @@ def distill(
     batch_chars: int = 120_000,
     resolve_limit: int = 10,
     max_concurrency: int = 4,
+    on_progress: ProgressFn | None = None,
 ) -> DistillResult:
     """Run extract → resolve → analyze → organize against the user's wiki/."""
+
+    def _progress(phase: str, message: str, **extra: Any) -> None:
+        if on_progress is None:
+            return
+        try:
+            on_progress(phase, message, extra)
+        except Exception:
+            logger.debug("distill on_progress failed", exc_info=True)
+
     root = wiki_fs.ensure_graph_layout(user_id)
     result = DistillResult(wiki_dir=root)
 
@@ -287,6 +303,7 @@ def distill(
         result.failures.append(
             {"phase": "prepare", "reason": "No source markdown to distill"}
         )
+        _progress("prepare", "증류할 마크다운 소스가 없습니다.", pct=0)
         return result
 
     batches = _batch_docs(sources, batch_chars)
@@ -301,6 +318,14 @@ def distill(
     organizer_sys = _load_prompt("organizer_system.md") + "\n\n" + steering
 
     # --- Extract (parallel per batch) ---
+    _progress(
+        "extract",
+        f"Extract: 사실 추출 중 ({len(batches)} 배치)…",
+        pct=5,
+        batches=len(batches),
+        sources=len(sources),
+    )
+
     def _extract_one(batch: list[Path]) -> dict[str, Any]:
         user_msg = (
             f"Schema:\n{schema}\n\n"
@@ -310,6 +335,7 @@ def distill(
         return _parse_json(llm(extractor_sys, user_msg))
 
     extract_payloads: list[dict[str, Any]] = []
+    extract_done = 0
     with ThreadPoolExecutor(max_workers=max(1, min(max_concurrency, len(batches)))) as pool:
         futs = {pool.submit(_extract_one, b): b for b in batches if b}
         for fut in as_completed(futs):
@@ -332,11 +358,22 @@ def distill(
                         "reason": str(exc),
                     }
                 )
+            extract_done += 1
+            pct = 5 + int(20 * extract_done / max(1, len(futs)))
+            _progress(
+                "extract",
+                f"Extract: 배치 {extract_done}/{len(futs)} 완료",
+                pct=pct,
+                batch_i=extract_done,
+                batch_n=len(futs),
+            )
 
     if not extract_payloads and result.failures:
+        _progress("extract", "Extract 실패 — 증류를 중단합니다.", pct=25)
         return result
 
     # --- Resolve ---
+    _progress("resolve", "Resolve: open questions 해소 중…", pct=30)
     try:
         open_q_files = wiki_fs.list_md_files(root, "open_questions")
         open_blob = _docs_blob(open_q_files[:20])
@@ -352,11 +389,24 @@ def distill(
         )
         resolved_payload = _parse_json(llm(resolver_sys, user_msg))
         result.resolved = _apply_resolver(root, resolved_payload)
+        _progress(
+            "resolve",
+            f"Resolve 완료 (resolved={result.resolved})",
+            pct=45,
+            resolved=result.resolved,
+        )
     except Exception as exc:
         logger.error("resolve failed: %s", traceback.format_exc())
         result.failures.append({"phase": "resolve", "reason": str(exc)})
+        _progress("resolve", f"Resolve 오류: {exc}", pct=45)
 
     # --- Analyze (parallel) ---
+    _progress(
+        "analyze",
+        f"Analyze: 원문 대조 중 ({len(batches)} 배치)…",
+        pct=50,
+    )
+
     def _analyze_one(batch: list[Path]) -> dict[str, Any]:
         related = _docs_blob(
             list((root / "entities").glob("*.md"))[:40]
@@ -369,6 +419,7 @@ def distill(
         )
         return _parse_json(llm(analyzer_sys, user_msg))
 
+    analyze_done = 0
     with ThreadPoolExecutor(max_workers=max(1, min(max_concurrency, len(batches)))) as pool:
         futs = {pool.submit(_analyze_one, b): b for b in batches if b}
         for fut in as_completed(futs):
@@ -386,8 +437,18 @@ def distill(
                         "reason": str(exc),
                     }
                 )
+            analyze_done += 1
+            pct = 50 + int(25 * analyze_done / max(1, len(futs)))
+            _progress(
+                "analyze",
+                f"Analyze: 배치 {analyze_done}/{len(futs)} 완료",
+                pct=pct,
+                batch_i=analyze_done,
+                batch_n=len(futs),
+            )
 
     # --- Organize ---
+    _progress("organize", "Organize: 인덱스·병합·스텁 정리 중…", pct=80)
     try:
         inventory = []
         for sub in ("entities", "relations", "metrics", "open_questions"):
@@ -406,9 +467,22 @@ def distill(
             str(c) for c in (org_payload.get("changes") or []) if c
         ]
         result.changes.extend(wiki_fs.sweep_stubs(root))
+        _progress(
+            "organize",
+            f"Organize 완료 (changes={len(result.changes)})",
+            pct=95,
+        )
     except Exception as exc:
         logger.error("organize failed: %s", traceback.format_exc())
         result.failures.append({"phase": "organize", "reason": str(exc)})
+        _progress("organize", f"Organize 오류: {exc}", pct=95)
 
     result.documents_filed = list(dict.fromkeys(result.documents_filed))
+    _progress(
+        "done",
+        "증류 완료",
+        pct=100,
+        pages=len(result.pages),
+        failures=len(result.failures),
+    )
     return result

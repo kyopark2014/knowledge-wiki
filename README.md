@@ -1,51 +1,61 @@
 # Knowledge Wiki
 
-Agent는 MCP뿐 아니라 [Skill](https://github.com/anthropics/skills)을 활용하여 다양한 기능을 편리하게 구현할 수 있습니다. 여기에서는 [LangGraph](https://www.langchain.com/langgraph)에서 Agent Skill을 활용하는 방법을 설명합니다.
+문서를 **한 번 읽어 마크다운 지식 위키로 증류**하고, 이후 질문은 원본이 아니라 **위키를 읽기 전용으로** 답하는 프로젝트입니다. Anthropic [Claude Knowledge Wiki](https://github.com/anthropics/claude-quickstarts/tree/main/managed-agents/knowledge-wiki) cookbook의 아이디어(출처·충돌·이력 보존)를, AWS Bedrock·FastAPI·LangGraph·MCP 위에 재구현합니다.
 
-## 개요
-
-Web UI는 **FastAPI + React**이며, Agent는 **같은 프로세스**의 LangGraph로 실행합니다. (`agentic-work`는 UI와 AgentCore Runtime을 분리하지만, 이 저장소는 UI·Agent를 `application/`에 함께 두어 로컬 테스트에 최적화되어 있습니다.)
-
-| 구분 | 경로 | 역할 |
-|------|------|------|
-| Web UI | `application/server.py`, `application/web/` | Task·Chat·Skill/MCP 설정, SSE 스트리밍 |
-| Agent | `application/chat.py` → `langgraph_agent.py` | LangGraph ReAct + MCP + Skills |
-| 설정 | `application/config.json`, `mcp.list`, `skills.list` | 모델·MCP·Skill 기본값 |
+| 단계 | 하는 일 |
+|------|---------|
+| 업로드 · Sync | Settings → Knowledge Wiki에서 문서 등록 → `docs/` 원본, OCR/파싱 후 `wiki/{stem}.md` |
+| Distill | extract → resolve → analyze → organize → `entities/` · `relations/` · `metrics/` · `open_questions/` |
+| 질의 | HTTP `/api/knowledge-wiki/wiki/*`, MCP `use-knowledge-wiki`, 채팅 Agent(+ Skills) |
 
 ```text
-Browser (React :8501)
-    │  REST + SSE (/api/...)
-    ▼
-FastAPI (application/server.py)
-    │  chat.run_agent(...)
-    ▼
-LangGraph (langgraph_agent) + MCP + Skills + Bedrock
+Browser (Settings UI / Chat)          MCP client / Agent
+        │                                    │
+        ▼                                    ▼
+FastAPI :8501  ──/api/knowledge-wiki/*──►  knowledge_wiki kit
+        │              distill LLM            │
+        ▼                                     ▼
+LangGraph + Bedrock              SESSION/{user}/knowledge-wiki/{docs,wiki}/
 ```
+
+| 구성 | 경로 |
+|------|------|
+| 재사용 kit | [`knowledge_wiki/`](knowledge_wiki/) |
+| Host · API · UI | `application/services/knowledge_wiki_host.py`, `routes_knowledge_wiki.py`, Settings 모달 |
+| 조회 MCP | [`MCP/use-knowledge-wiki`](MCP/use-knowledge-wiki) (Skills + MCP Apps; 로컬 `:8011` 또는 AgentCore Runtime) |
+
+Anthropic 원본 패턴 정리 → [## Claude Knowledge Wiki](#claude-knowledge-wiki)  
+이 저장소 구현 상세 → [## Knowledge Wiki의 구현](#knowledge-wiki의-구현)
 
 ## 로컬 실행
 
 ```bash
-# 프론트 빌드 후 FastAPI (포트 8501)
 ./run_local.sh
-
 # 또는
 cd application/web && npm install && npm run build && cd ../..
 pip install -r requirements.txt
-uvicorn application.server:app --host 0.0.0.0 --port 8501
+PYTHONPATH=. uvicorn application.server:app --host 0.0.0.0 --port 8501
 ```
 
-브라우저: [http://localhost:8501](http://localhost:8501)
+브라우저: [http://localhost:8501](http://localhost:8501) → Settings → **Knowledge Wiki**
 
-- 최초 접속 시 User ID를 입력하면 쿠키로 세션이 유지됩니다.
-- `application/config.json`에 region, S3, Knowledge Base, Memory 등이 필요합니다. (`installer.py`로 생성 가능)
-- Agent는 AgentCore Runtime이 아니라 **로컬 LangGraph**로 동작합니다.
+- 최초 접속 시 User ID(쿠키 `agent_user_id`)로 세션이 유지됩니다.
+- `application/config.json`이 필요합니다(`installer.py`로 생성 가능). **git에 올리지 않습니다.**
+- Agent는 AgentCore Runtime이 아니라 **같은 프로세스의 로컬 LangGraph**입니다.
+- 코드/라우터를 바꾼 뒤에는 uvicorn을 **재시작**해야 `/api/knowledge-wiki/*`가 반영됩니다.
+
+MCP(로컬) 예시:
+
+```bash
+cd MCP/use-knowledge-wiki
+PORT=8011 python mcp_server_use_knowledge_wiki.py
+# config: use_knowledge_wiki_local=true, use_knowledge_wiki_mcp_url=http://127.0.0.1:8011/mcp
+```
 
 프론트만 수정할 때:
 
 ```bash
-cd application/web && npm run dev   # Vite :5173, /api → :8501 프록시
-# 다른 터미널
-uvicorn application.server:app --host 0.0.0.0 --port 8501
+cd application/web && npm run dev   # Vite :5173 → :8501 프록시
 ```
 
 ## Claude Knowledge Wiki
@@ -242,6 +252,138 @@ def run_distill(user_id, *, filenames=None, resolve_limit=10, max_concurrency=2)
 
 ### 3) Distill 파이프라인
 
+마크다운(`wiki/{stem}.md`)까지 만든 뒤에도 Distill은 **자동으로 돌지 않습니다**. 업로드·Sync(OCR/파싱)와 증류는 분리되어 있고, 증류는 사용자가 한 번 더 실행해야 합니다.
+
+#### 실행 방법
+
+| 방법 | 동작 |
+|------|------|
+| UI | Settings → Knowledge Wiki 목록 헤더 **Distill** (「등록」 왼쪽) → 진행 팝업 |
+| HTTP | `POST /api/knowledge-wiki/distill` |
+| MCP | `wiki_distill` (호스트 `KNOWLEDGE_WIKI_API_URL`이 있을 때 Bedrock 호출) |
+
+UI 소스 변경 후에는 `cd application/web && npm run build` 후 강력 새로고침해야 Distill 버튼이 보입니다.
+
+#### 단계별 흐름
+
+업로드·Sync로 만든 `wiki/*.md`를 소스로 씁니다.
+
+```text
+wiki/*.md (파싱된 본문)
+    │
+    ├─ ① Extract (배치 병렬, Bedrock JSON)
+    │     → entities/ relations/ metrics/ open_questions/ sources/
+    ├─ ② Resolve (open_questions 해소)
+    ├─ ③ Analyze (원문 ↔ 위키 대조, 배치 병렬)
+    └─ ④ Organize (_index 정리, 병합, MOVED TO 스텁)
+         → _index.md, SKILL.md, escalations.md 등
+```
+
+| 항목 | 내용 |
+|------|------|
+| 입력 | `SESSION_STORAGE_DIR/{user}/knowledge-wiki/wiki/` 의 문서 md (+ `sources/`로 정리) |
+| LLM | 호스트 `distill_llm_call` → 기본 Claude Sonnet (`KNOWLEDGE_WIKI_DISTILL_MODEL`로 변경 가능) |
+| 출력 | 같은 `wiki/` 아래 그래프 폴더·인덱스. UI는 pages / filed / resolved / failures 요약 |
+| 소요 | 문서·본문 길이에 따라 Bedrock 호출이 여러 번이라 수 분 걸릴 수 있음 |
+
+증류가 끝나면 Agent·MCP는 원본 PDF가 아니라 `wiki_tree` / `wiki_read` / `wiki_search` 등으로 **위키 그래프**를 읽습니다.
+
+네 단계는 역할이 다릅니다. **쓰는 주체·병렬성·책임 범위**를 나눈 이유가 Anthropic cookbook과 같고, 이 저장소도 같은 순서로 구현합니다 (`knowledge_wiki/prompts/*_system.md`).
+
+### Extract
+
+**의미**: 원문(배치)을 읽어 “나중에 검색·인용할 수 있는 사실 단위”로 **처음 기록**하는 단계입니다.
+
+**왜 필요한가**
+
+- 질문할 때마다 PDF/긴 마크다운을 다시 읽으면 비용·지연이 크고, 문서 **간** 관계는 한 청크에 없습니다.
+- 원문을 “데이터”로만 취급하고(프롬프트 인젝션 방어), 추측 없이 위키 스키마에 맞게 구조화해야 이후 단계가 검증·병합을 할 수 있습니다.
+
+**세부 동작 (이 구현)**
+
+1. `wiki/*.md`를 `sources/`로 모은 뒤 글자 수 기준 배치로 나눕니다 (`batch_chars`, 기본 ~120k).
+2. 배치마다 LLM(`extractor_system.md`)을 **병렬** 호출합니다.
+3. JSON으로 `entities` / `relations` / `metrics` / `open_questions`를 받아 파일에 merge합니다.
+   - `entities/<slug>.md` — 회사·사람·토픽 등 공유 노드 (사실마다 `[source: … | as-of: …]`)
+   - `relations/<doc-slug>.md` — 문서별 관계 한 줄씩 `[[a]] | rel | [[b]] | …`
+   - `metrics/<doc-slug>.md` — 수치·기준·기간
+   - `open_questions/<doc-slug>.md` — 원문에 없어 채울 수 없는 공백 (추측 금지)
+4. 슬래그·출처 규칙·본문 길이 제한은 `_schema.md` / extractor 프롬프트를 따릅니다.
+
+**한 줄로**: “문서를 **위키에 처음 입금**한다.” Extract가 부실하면 Resolve·Analyze가 고칠 재료가 없습니다.
+
+### Resolve
+
+**의미**: Extract가 남긴 **open questions** 중 우선순위 높은 것을, 이미 쌓인 위키·소스만으로 **가능한 만큼 메우는** 단계입니다.
+
+**왜 필요한가**
+
+- Extractor는 배치만 보고 일하기 때문에 “다른 문서에 이미 답이 있는 질문”을 열린 채로 둡니다.
+- 공백을 그대로 두면 질의 에이전트가 추측하거나, 빠진 사실을 ‘없다’고 오해하기 쉽습니다.
+- Resolve는 **새 문서를 발명하지 않고**, 위키/소스에 있는 근거로만 답을 붙입니다 (`resolve_limit`으로 상한).
+
+**세부 동작 (이 구현)**
+
+1. Extract 이후 **한 번**(단일 호출) 실행합니다.
+2. `open_questions/`·엔티티 샘플·소스 일부를 LLM(`resolver_system.md`)에 넣습니다.
+3. JSON `resolved` → 해당 entity/문서에 사실 줄을 추가하고 질문을 RESOLVED로 표시할 수 있게 합니다.
+4. `unresolvable` / `still_open`은 남깁니다 — 억지로 닫지 않습니다.
+
+**한 줄로**: “열린 질문을 **이미 있는 지식으로 회수**한다.” 없으면 열린 채로 둡니다.
+
+### Analyze
+
+**의미**: Extract(및 Resolve)가 써 둔 내용을 **원문 배치와 다시 대조**해 보강하고, 모순·위험을 표시하는 단계입니다. 파일 병합·이름 변경은 하지 않습니다(Organizer 몫).
+
+**왜 필요한가**
+
+- Extract는 “많이 쓰기”에 치우치기 쉽고, 배치 병렬이라 같은 엔티티에 대한 서술이 겹치거나 원문과 어긋날 수 있습니다.
+- 숫자·주장이 문서마다 다르면 섞지 말고 `CONFLICT: A…; B…`로 **양쪽을 보존**해야 실사·지원에 쓸모가 있습니다.
+- Analyzer는 검증·보강 전담이라 Organizer의 전역 정리와 역할이 겹치지 않습니다.
+
+**세부 동작 (이 구현)**
+
+1. Extract와 같이 **배치 병렬**로 LLM(`analyzer_system.md`)을 호출합니다.
+2. 할당 배치 + 관련 `entities/` 샘플을 넣고 JSON을 받습니다.
+   - `entity_updates` / `relation_updates` / `metric_updates` — 본문·줄 **append**
+   - `escalations` — 리스크·CONFLICT 후보
+   - `index_lines` — 카탈로그용 `[[slug]] — …` 초안
+3. 시크릿/자격 증명은 기록하지 않습니다.
+
+**한 줄로**: “입금된 사실을 **원장(원문)과 대사**하고, 틀린/위험한 것은 CONFLICT·escalation으로 표시한다.”
+
+### Organize
+
+**의미**: 모든 쓰기 작업이 끝난 뒤 **혼자** 위키 전체를 정리하는 단계입니다. 중복 엔티티 병합, `_index.md` / `SKILL.md` / `escalations.md` 확정, `MOVED TO [[slug]]` 스텁이 여기 있습니다.
+
+**왜 필요한가**
+
+- Extract/Analyze는 병렬·문서 단위라 같은 회사·개념이 여러 slug로 갈라지거나 인덱스가 비어 있을 수 있습니다.
+- 질의 에이전트는 `_index.md`의 **Where to start**와 `SKILL.md`로 “어디부터 읽을지”를 알아야 합니다.
+- 병합 시 사실 줄을 지우지 않고, 옛 파일은 스텁만 남겨 **링크·이력을 유지**합니다.
+
+**세부 동작 (이 구현)**
+
+1. Extract·Resolve·Analyze **이후 단일** 호출 (`organizer_system.md`).
+2. entities/relations/metrics/open_questions 인벤토리와 현재 `_index.md`를 넣습니다.
+3. JSON으로 다음을 반영합니다.
+   - `index_md` — `## Where to start`(≤40줄) + 카탈로그
+   - `skill_md` — 읽는 법 (Agent Skill 형식)
+   - `escalations_md` — 순위 매긴 red flag
+   - `merges` — `from_slug` → `to_slug`, 옛 파일은 `MOVED TO [[canonical]]`
+4. 끝나면 stub sweep으로 깨진 링크를 정리합니다.
+
+**한 줄로**: “위키를 **도서관 목록·이용 안내·서가 정리**까지 끝내 질의 가능한 상태로 만든다.”
+
+| 단계 | 병렬? | 주 산출 | 하지 않는 것 |
+|------|-------|---------|--------------|
+| Extract | 배치 병렬 | entities·relations·metrics·open_questions 초안 | 전역 병합·인덱스 확정 |
+| Resolve | 단일 | open question 해소 | 없는 사실 발명 |
+| Analyze | 배치 병렬 | 보강·CONFLICT·escalation | rename/merge/delete |
+| Organize | 단일 | `_index`·`SKILL`·`escalations`·merge 스텁 | 원문 재추출 |
+
+#### 구현 메모
+
 Managed Agents의 Lead/Extractor/… 대신 **단일 프로세스 + ThreadPool** 로 동일 단계를 수행합니다. LLM은 JSON을 반환하고, kit가 `wiki/`에 merge합니다.
 
 ```303:337:knowledge_wiki/distill.py
@@ -261,7 +403,7 @@ Managed Agents의 Lead/Extractor/… 대신 **단일 프로세스 + ThreadPool**
             # ... _apply_extractor → entities/relations/... 기록
 ```
 
-이후 **Resolve**(open_questions 해소) → **Analyze**(원문 대조, 병렬) → **Organize**(`_index`·병합·`MOVED TO` 스텁 sweep) 순입니다. 프롬프트는 `knowledge_wiki/prompts/` (`_schema.md`, `extractor_system.md`, …).
+이후 **Resolve** → **Analyze** → **Organize**(`_index`·병합·`MOVED TO` 스텁 sweep) 순입니다. 프롬프트는 `knowledge_wiki/prompts/` (`_schema.md`, `extractor_system.md`, …).
 
 원본 cookbook과의 대응:
 
@@ -292,15 +434,25 @@ Managed Agents의 Lead/Extractor/… 대신 **단일 프로세스 + ThreadPool**
 
 Sidebar Settings → **Knowledge Wiki**:
 
-- **등록**: 파일 업로드 → Sync 진행 모달 (Documents와 동일 UX)
-- **Distill**: `POST /api/knowledge-wiki/distill` 후 결과 요약 팝업
-- Markdown / PDF / 경로 복사 / 삭제
+- **등록**: 파일 업로드 → Sync 진행 모달 (Documents와 동일 UX) → 목록 status `extracted`, Markdown/PDF 열람
+- **Distill**: 목록 헤더에서 「등록」 **왼쪽** 버튼. Sync와 별개로 수동 실행 → `POST /api/knowledge-wiki/distill` → 결과 요약 팝업
+- 행 액션: Markdown / PDF / 경로 복사 / 삭제
 
 프론트 클라이언트: `application/web/src/api.ts` (`distillKnowledgeWiki` 등).
 
 ### 6) MCP (`use-knowledge-wiki`)
 
-[`MCP/use-knowledge-wiki`](MCP/use-knowledge-wiki) — use-vault와 같은 패턴:
+[`MCP/use-knowledge-wiki`](MCP/use-knowledge-wiki) — use-vault와 같은 패턴.
+
+AgentCore Runtime 배포:
+
+```bash
+# application/config.json 에 knowledge_wiki_api_url (공개 FastAPI base) 설정 권장
+python installer.py --use-knowledge-wiki-only
+python uninstaller.py --use-knowledge-wiki-only   # 제거
+```
+
+로컬 MCP:
 
 - **Tools**: `wiki_health`, `wiki_distill`, `wiki_tree`, `wiki_list`, `wiki_read`, `wiki_search`, `wiki_grep`, `wiki_graph`
 - **Skills over MCP**: `skill://my-knowledge-wiki/SKILL.md` (`server/discover` → `skills/list`)

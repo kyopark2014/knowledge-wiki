@@ -12,5 +12,8 @@ venv/
 .env
 .env.*
 
+# MCP package local deploy state (synced into application/config.json)
+MCP/*/config.json
+
 # nested clone (separate repo); do not vendor as submodule gitlink
 application/ob-note/

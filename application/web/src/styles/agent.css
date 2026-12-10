@@ -4515,6 +4515,43 @@ button.config-popover-choice.is-selected {
   color: var(--text-secondary);
 }
 
+.sync-progress-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  display: grid;
+  gap: 6px;
+  text-align: left;
+}
+
+.sync-progress-step {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.sync-progress-step.is-active {
+  color: var(--text-primary, inherit);
+  font-weight: 600;
+}
+
+.sync-progress-step.is-done {
+  color: var(--accent, #10a37f);
+}
+
+.sync-progress-step.is-error {
+  color: #d14343;
+}
+
+.sync-progress-step-mark {
+  width: 1.1em;
+  text-align: center;
+  flex-shrink: 0;
+}
+
 .sync-progress-actions {
   display: flex;
   justify-content: flex-end;
@@ -4542,3 +4579,40 @@ button.config-popover-choice.is-selected {
   filter: brightness(1.05);
 }
 
+
+.sync-progress-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  display: grid;
+  gap: 6px;
+  text-align: left;
+}
+
+.sync-progress-step {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.sync-progress-step.is-active {
+  color: var(--text-primary, inherit);
+  font-weight: 600;
+}
+
+.sync-progress-step.is-done {
+  color: var(--accent, #10a37f);
+}
+
+.sync-progress-step.is-error {
+  color: #d14343;
+}
+
+.sync-progress-step-mark {
+  width: 1.1em;
+  text-align: center;
+  flex-shrink: 0;
+}

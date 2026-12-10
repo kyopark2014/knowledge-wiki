@@ -32,6 +32,30 @@ Host `application/config.json`:
 
 Then enable **use-knowledge-wiki** in the MCP settings panel.
 
+## AgentCore Runtime deploy
+
+```bash
+# from knowledge-wiki root
+python installer.py --use-knowledge-wiki-only
+
+# or
+cd MCP/use-knowledge-wiki && python installer.py
+```
+
+Uninstall:
+
+```bash
+python uninstaller.py --use-knowledge-wiki-only
+# or
+cd MCP/use-knowledge-wiki && python uninstaller.py --yes
+```
+
+Runtime env uses `KNOWLEDGE_WIKI_API_URL` from `application/config.json` key
+`knowledge_wiki_api_url` (fallback: `sharing_url`). Set a **publicly reachable**
+FastAPI base URL before deploy so distill/HTTP reads work from AgentCore.
+Installer mirrors `use_knowledge_wiki_mcp_*` into `application/config.json`
+and sets `use_knowledge_wiki_local: false`.
+
 ## Modes
 
 1. **Filesystem** (default): reads `{SESSION_STORAGE_DIR}/{user}/knowledge-wiki/wiki/` via kit

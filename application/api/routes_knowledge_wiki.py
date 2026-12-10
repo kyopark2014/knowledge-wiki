@@ -114,29 +114,25 @@ def list_documents(request: Request):
 
 @router.post("/distill")
 def distill_wiki(request: Request, body: DistillBody | None = None):
-    """Run extract → resolve → analyze → organize over wiki sources."""
+    """Queue extract → resolve → analyze → organize (poll GET /distill/status)."""
     user_id = require_user_id(request)
     payload = body or DistillBody()
     try:
-        result = kw_host.run_distill(
+        return kw_host.start_distill(
             user_id,
             filenames=payload.filenames,
             resolve_limit=int(payload.resolve_limit or 10),
             max_concurrency=int(payload.max_concurrency or 2),
         )
     except Exception as exc:
-        logger.exception("distill failed")
+        logger.exception("distill failed to start")
         raise HTTPException(status_code=500, detail=str(exc)) from exc
-    return {
-        "ok": True,
-        "wiki_dir": str(result.wiki_dir),
-        "batches": result.batches,
-        "documents_filed": result.documents_filed,
-        "resolved": result.resolved,
-        "failures": result.failures,
-        "pages": list(result.pages.keys()),
-        "changes": result.changes,
-    }
+
+
+@router.get("/distill/status")
+def distill_status(request: Request):
+    user_id = require_user_id(request)
+    return kw_host.get_distill_status(user_id)
 
 
 @router.get("/wiki/tree")

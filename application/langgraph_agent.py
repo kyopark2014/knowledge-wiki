@@ -1628,13 +1628,6 @@ def _log_prompt_cache_usage(response: AIMessage) -> None:
         )
 
 
-    human_indices = [i for i, msg in enumerate(messages) if isinstance(msg, HumanMessage)]
-    if len(human_indices) <= max_turns:
-        return messages
-
-    return messages[human_indices[-max_turns]:]
-
-
 def approx_tokens_for_message(msg) -> int:
     tokens = approx_tokens_from_text(_tool_content_to_text(getattr(msg, "content", "")))
     if isinstance(msg, AIMessage) and getattr(msg, "tool_calls", None):
@@ -2142,7 +2135,13 @@ async def call_model(state: State, config):
         ):
             response = chat.sanitize_adaptive_thinking_messages([response])[0]
         logger.info(f"response of call_model: {response}")
-        _log_prompt_cache_usage(response)
+        try:
+            _log_prompt_cache_usage(response)
+        except Exception:
+            logger.warning(
+                "prompt cache usage logging failed:\n%s",
+                traceback.format_exc(),
+            )
 
     except Exception:
         response = AIMessage(content="답변을 찾지 못하였습니다.")

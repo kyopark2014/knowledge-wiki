@@ -12,6 +12,7 @@ import json
 import logging
 import os
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -31,10 +32,13 @@ _KIT_CONFIGURED = False
 
 
 def resolve_actor_id(actor_id: str = "") -> str:
+    """Resolve wiki owner id.
+
+    Knowledge Wiki is per login user (session folder), so keep non-empty
+    local ids like ``ksdyb``. Only fall back to DEFAULT when omitted.
+    """
     raw = (actor_id or "").strip()
-    if not raw or "@" not in raw:
-        return DEFAULT_ACTOR_ID
-    return raw
+    return raw or DEFAULT_ACTOR_ID
 
 
 def to_json(payload: Any) -> str:
@@ -50,9 +54,13 @@ def _ensure_kit() -> None:
     global _KIT_CONFIGURED
     if _KIT_CONFIGURED:
         return
-    # MCP/use-knowledge-wiki → repo root (contains knowledge_wiki/)
-    here = Path(__file__).resolve()
-    repo_root = here.parents[2]
+    # Dev: MCP/use-knowledge-wiki → repo root; Runtime image: /app/knowledge_wiki
+    here = Path(__file__).resolve().parent
+    repo_root = here
+    for candidate in (here, *list(here.parents)[:3]):
+        if (candidate / "knowledge_wiki").is_dir():
+            repo_root = candidate
+            break
     if str(repo_root) not in sys.path:
         sys.path.insert(0, str(repo_root))
 
@@ -188,7 +196,7 @@ def call(
                 query={"limit": kwargs.get("limit") or 200},
             )
         if op == "distill":
-            return _http_request(
+            _http_request(
                 "POST",
                 "/api/knowledge-wiki/distill",
                 user_id=uid,
@@ -197,6 +205,28 @@ def call(
                     "resolve_limit": kwargs.get("resolve_limit") or 10,
                     "max_concurrency": kwargs.get("max_concurrency") or 2,
                 },
+            )
+            # Host runs distill in background; poll until ready/error.
+            deadline = time.time() + float(
+                os.environ.get("KNOWLEDGE_WIKI_DISTILL_TIMEOUT_SEC") or 1800
+            )
+            last: dict[str, Any] = {}
+            while time.time() < deadline:
+                last = _http_request(
+                    "GET",
+                    "/api/knowledge-wiki/distill/status",
+                    user_id=uid,
+                )
+                status = (last.get("status") or "").strip()
+                if status in ("ready", "error", "idle"):
+                    if status == "error":
+                        raise RuntimeError(
+                            last.get("error") or last.get("message") or "distill failed"
+                        )
+                    return last.get("result") or last
+                time.sleep(1.5)
+            raise TimeoutError(
+                f"distill timed out; last={last.get('phase')} {last.get('message')}"
             )
         raise ValueError(f"Unknown op: {op}")
 

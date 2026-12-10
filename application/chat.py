@@ -2300,6 +2300,20 @@ def append_tool_guidance_to_prompt(
             "경로는 vault 상대경로(예: Meeting/Note.md)이며 YAML frontmatter는 넣지 마세요."
         )
 
+    if selected & {"use-knowledge-wiki", "use_knowledge_wiki", "knowledge-wiki"}:
+        from application import mcp_apps_host
+
+        kw_actor = mcp_apps_host.resolve_knowledge_wiki_actor_id(user_id)
+        extras.append(
+            "Knowledge Wiki 조회는 use-knowledge-wiki MCP 도구"
+            "(wiki_health, wiki_search, wiki_read, wiki_tree, wiki_list, "
+            "wiki_grep, wiki_graph, wiki_distill)를 사용하세요. "
+            f'모든 도구 호출에 actor_id="{kw_actor}" 를 반드시 전달하세요 '
+            "(현재 로그인 사용자 세션 위키). vault용 Google email로 바꾸지 마세요. "
+            "항상 wiki_health 또는 _index.md / wiki_tree로 시작한 뒤 검색·열람하세요. "
+            "위키에 없는 내용은 추측하지 마세요."
+        )
+
     if selected & {"use-context", "use_context", "search-context", "search_context"}:
         acl_user = mcp_config.get_context_acl_user()
         extras.append(

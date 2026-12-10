@@ -9,6 +9,15 @@ export interface SyncProgressInfo {
   page_n?: number | null;
   pct?: number | null;
   aggregated?: boolean | null;
+  phase?: string | null;
+  batch_i?: number | null;
+  batch_n?: number | null;
+}
+
+export interface ProgressStepInfo {
+  id: string;
+  label: string;
+  status: "pending" | "active" | "done" | "error" | string;
 }
 
 interface Props {
@@ -16,6 +25,8 @@ interface Props {
   busy: boolean;
   message: string | null;
   progress?: SyncProgressInfo | null;
+  /** Pipeline steps (e.g. extract → resolve → analyze → organize). */
+  steps?: ProgressStepInfo[] | null;
   /** When sync finished with an error (not merely idle/empty). */
   failed?: boolean;
   onClose: () => void;
@@ -26,6 +37,7 @@ export function SyncProgressModal({
   busy,
   message,
   progress,
+  steps = null,
   failed = false,
   onClose,
 }: Props) {
@@ -67,9 +79,20 @@ export function SyncProgressModal({
     progress.file_n > 0
       ? `파일 ${progress.file_i}/${progress.file_n}`
       : null;
+  const batchLabel =
+    typeof progress?.batch_i === "number" &&
+    typeof progress?.batch_n === "number" &&
+    progress.batch_n > 0
+      ? `배치 ${progress.batch_i}/${progress.batch_n}`
+      : null;
+  const phaseLabel = progress?.phase?.trim()
+    ? `단계 ${progress.phase}`
+    : null;
 
   const metaParts = [
+    phaseLabel,
     fileLabel,
+    batchLabel,
     pageLabel,
     pct !== null ? `${pct}%` : null,
   ].filter((part): part is string => Boolean(part));
@@ -134,7 +157,30 @@ export function SyncProgressModal({
             <div className="sync-progress-meta">{metaParts.join(" · ")}</div>
           )}
 
-          {busy && metaParts.length > 0 && (
+          {steps && steps.length > 0 ? (
+            <ol className="sync-progress-steps" aria-label="증류 단계">
+              {steps.map((step) => (
+                <li
+                  key={step.id}
+                  className={`sync-progress-step is-${step.status}`}
+                >
+                  <span className="sync-progress-step-mark" aria-hidden="true">
+                    {step.status === "done"
+                      ? "✓"
+                      : step.status === "error"
+                        ? "!"
+                        : step.status === "active"
+                          ? "●"
+                          : "○"}
+                  </span>
+                  <span className="sync-progress-step-label">{step.label}</span>
+                </li>
+              ))}
+            </ol>
+          ) : null}
+
+          {(busy && (metaParts.length > 0 || pct !== null)) ||
+          (!busy && pct !== null) ? (
             <div
               className="sync-progress-bar"
               role="progressbar"
@@ -144,16 +190,16 @@ export function SyncProgressModal({
             >
               <div
                 className="sync-progress-bar-fill"
-                style={{ width: `${pct ?? 0}%` }}
+                style={{ width: `${pct ?? (busy ? 0 : 100)}%` }}
               />
             </div>
-          )}
+          ) : null}
 
           <p className="sync-progress-message">{display}</p>
           {busy && (
             <p className="sync-progress-hint">
               완료될 때까지 이 창을 유지하거나, 「백그라운드로 계속」으로 닫아도
-              동기화는 이어집니다.
+              작업은 이어집니다.
             </p>
           )}
         </div>

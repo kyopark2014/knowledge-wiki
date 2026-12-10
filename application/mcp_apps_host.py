@@ -130,6 +130,29 @@ def resolve_vault_actor_id(user_id: str | None) -> str:
     return (user_id or "").strip() or "default"
 
 
+def resolve_knowledge_wiki_actor_id(user_id: str | None) -> str:
+    """Actor for use-knowledge-wiki (per-login session wiki, not vault owner).
+
+    Optional ``use_knowledge_wiki_actor_id`` overrides; otherwise the signed-in
+    ``user_id`` (e.g. ``ksdyb``) must match the wiki folder under SESSION_STORAGE.
+    """
+    try:
+        from application import utils
+
+        cfg = utils.load_config() or {}
+    except Exception:
+        cfg = {}
+    override = (
+        (cfg.get("use_knowledge_wiki_actor_id") if isinstance(cfg, dict) else None)
+        or os.environ.get("use_knowledge_wiki_actor_id")
+        or os.environ.get("USE_KNOWLEDGE_WIKI_ACTOR_ID")
+        or ""
+    ).strip()
+    if override:
+        return override
+    return (user_id or "").strip() or "default"
+
+
 def clear() -> None:
     _APP_BY_TOOL.clear()
 
@@ -488,7 +511,8 @@ async def _call_remote_tool(
         # Iframe is untrusted: always act as the signed-in / configured vault owner.
         arguments = {**arguments, "actor_id": resolve_vault_actor_id(user_id)}
     if server == "use-knowledge-wiki":
-        arguments = {**arguments, "actor_id": resolve_vault_actor_id(user_id)}
+        # Per-user wiki under SESSION_STORAGE — do not reuse vault Google email.
+        arguments = {**arguments, "actor_id": resolve_knowledge_wiki_actor_id(user_id)}
     async with remote_session(server, user_id) as session:
         result = await session.call_tool(tool_name, arguments)
     # Keep structuredContent / image blocks / _meta for MCP Apps UIs.

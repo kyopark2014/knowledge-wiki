@@ -4,8 +4,16 @@ import { api, type KnowledgeWikiDocument } from "../api";
 import { KnowledgeWikiConfigureModal } from "./KnowledgeWikiConfigureModal";
 import {
   SyncProgressModal,
+  type ProgressStepInfo,
   type SyncProgressInfo,
 } from "./SyncProgressModal";
+
+const DEFAULT_DISTILL_STEPS: ProgressStepInfo[] = [
+  { id: "extract", label: "Extract", status: "pending" },
+  { id: "resolve", label: "Resolve", status: "pending" },
+  { id: "analyze", label: "Analyze", status: "pending" },
+  { id: "organize", label: "Organize", status: "pending" },
+];
 
 interface Props {
   onClose: () => void;
@@ -69,6 +77,11 @@ export function KnowledgeWikiListModal({ onClose }: Props) {
   const [distillBusy, setDistillBusy] = useState(false);
   const [distillFailed, setDistillFailed] = useState(false);
   const [distillMessage, setDistillMessage] = useState<string | null>(null);
+  const [distillProgress, setDistillProgress] =
+    useState<SyncProgressInfo | null>(null);
+  const [distillSteps, setDistillSteps] = useState<ProgressStepInfo[]>(
+    DEFAULT_DISTILL_STEPS,
+  );
 
   const loadList = useCallback(async () => {
     setError(null);
@@ -155,28 +168,100 @@ export function KnowledgeWikiListModal({ onClose }: Props) {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [onClose, configureOpen, syncPopupOpen, distillPopupOpen]);
 
+  useEffect(() => {
+    if (!distillBusy && !distillPopupOpen) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
+    async function pollDistill() {
+      try {
+        const next = await api.getKnowledgeWikiDistillStatus();
+        if (cancelled) return;
+        const busy = next.status === "queued" || next.status === "running";
+        setDistillBusy(busy);
+        setDistillFailed(next.status === "error");
+        if (next.steps?.length) setDistillSteps(next.steps);
+        if (next.progress) {
+          setDistillProgress({
+            pct: next.progress.pct,
+            phase: next.progress.phase,
+            batch_i: next.progress.batch_i,
+            batch_n: next.progress.batch_n,
+          });
+        }
+        if (busy) {
+          setDistillMessage(
+            next.message || "Knowledge Wiki 증류(distill)를 실행합니다…",
+          );
+          timer = setTimeout(pollDistill, 1200);
+          return;
+        }
+        void loadList();
+        if (next.status === "ready") {
+          const result = next.result;
+          const pages = result?.pages?.length ?? 0;
+          const filed = result?.documents_filed ?? 0;
+          const resolved = result?.resolved ?? 0;
+          const failures = Array.isArray(result?.failures)
+            ? result.failures.length
+            : 0;
+          setDistillMessage(
+            next.message ||
+              `증류 완료 · pages ${pages} · filed ${filed} · resolved ${resolved}` +
+                (failures > 0 ? ` · failures ${failures}` : ""),
+          );
+        } else if (next.status === "error") {
+          setDistillMessage(
+            next.error || next.message || "증류에 실패했습니다.",
+          );
+        } else if (next.message) {
+          setDistillMessage(next.message);
+        }
+      } catch {
+        if (cancelled) return;
+        if (distillBusy) {
+          timer = setTimeout(pollDistill, 3000);
+        }
+      }
+    }
+
+    void pollDistill();
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
+  }, [distillBusy, distillPopupOpen, loadList]);
+
   async function startWikiDistill() {
     setDistillPopupOpen(true);
     setDistillBusy(true);
     setDistillFailed(false);
-    setDistillMessage("Knowledge Wiki 증류(distill)를 실행합니다…");
+    setDistillProgress({ pct: 0, phase: "extract" });
+    setDistillSteps(DEFAULT_DISTILL_STEPS);
+    setDistillMessage("Knowledge Wiki 증류(distill)를 시작합니다…");
     try {
       const next = await api.distillKnowledgeWiki();
-      setDistillBusy(false);
-      if (!next.ok) {
-        setDistillFailed(true);
-        setDistillMessage(next.detail || "증류에 실패했습니다.");
-        return;
+      const busy = next.status === "queued" || next.status === "running";
+      setDistillBusy(busy);
+      setDistillFailed(next.status === "error");
+      if (next.steps?.length) setDistillSteps(next.steps);
+      if (next.progress) {
+        setDistillProgress({
+          pct: next.progress.pct,
+          phase: next.progress.phase,
+          batch_i: next.progress.batch_i,
+          batch_n: next.progress.batch_n,
+        });
       }
-      const pages = next.pages?.length ?? 0;
-      const filed = next.documents_filed ?? 0;
-      const resolved = next.resolved ?? 0;
-      const failures = Array.isArray(next.failures) ? next.failures.length : 0;
       setDistillMessage(
-        `증류 완료 · pages ${pages} · filed ${filed} · resolved ${resolved}` +
-          (failures > 0 ? ` · failures ${failures}` : ""),
+        next.message ||
+          (busy
+            ? "Knowledge Wiki 증류(distill)를 실행합니다…"
+            : next.error || "증류 상태를 확인하세요."),
       );
-      void loadList();
+      if (!busy && next.status === "ready") {
+        void loadList();
+      }
     } catch (err) {
       setDistillBusy(false);
       setDistillFailed(true);
@@ -467,7 +552,8 @@ export function KnowledgeWikiListModal({ onClose }: Props) {
           busy={distillBusy}
           failed={distillFailed}
           message={distillMessage}
-          progress={null}
+          progress={distillProgress}
+          steps={distillSteps}
           onClose={() => {
             setDistillPopupOpen(false);
             void loadList();

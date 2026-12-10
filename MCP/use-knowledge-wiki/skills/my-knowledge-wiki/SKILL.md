@@ -7,8 +7,10 @@ description: Knowledge Wiki(docs→wiki 마크다운→entities/relations 증류
 
 업로드된 문서는 `docs/`에, 변환 markdown은 `wiki/`에 있고, distill 후 `entities/`·`relations/`·`metrics/`·`open_questions/`가 생깁니다.
 
-**기본 `actor_id`**: `kyopark2014@gmail.com`  
-생략하거나 `@` 없는 닉네임이면 서버가 이 기본값으로 바꿉니다.
+**`actor_id`**: 로그인 사용자 세션 위키 소유자입니다(예: `ksdyb`).  
+호스트가 프롬프트/툴 인자로 준 값을 그대로 쓰세요. 비어 있을 때만
+서버 기본값(`kyopark2014@gmail.com`)으로 채워집니다. vault actor로
+바꾸지 마세요.
 
 ## When to Use
 

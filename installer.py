@@ -4,15 +4,21 @@ AWS Infrastructure Installer using boto3
 This script creates AWS infrastructure resources for local development.
 """
 
+import argparse
 import boto3
 import json
-import time
 import logging
 import os
+import subprocess
+import sys
+import time
 from datetime import datetime
+from pathlib import Path
 from typing import Dict, List, Optional
 from botocore.exceptions import ClientError
 from bedrock_agentcore.memory import MemoryClient
+
+ROOT = Path(__file__).resolve().parent
 
 # Configuration
 project_name = "knowledge-wiki"  # at least 3 characters
@@ -2083,7 +2089,46 @@ def build_config_from_deployment_state(
     return config_data
 
 
-def main():
+def deploy_use_knowledge_wiki_mcp() -> int:
+    """Deploy / update use-knowledge-wiki MCP via ``MCP/use-knowledge-wiki/installer.py``."""
+    installer = ROOT / "MCP" / "use-knowledge-wiki" / "installer.py"
+    logger.info(
+        "[use-knowledge-wiki] Deploy MCP AgentCore Runtime (%s)", installer
+    )
+    if not installer.is_file():
+        logger.error("Missing %s", installer)
+        return 1
+    result = subprocess.run(
+        [sys.executable, str(installer)],
+        cwd=str(installer.parent),
+        check=False,
+    )
+    return int(result.returncode)
+
+
+def main(argv: Optional[list] = None):
+    parser = argparse.ArgumentParser(
+        description=(
+            "Deploy knowledge-wiki AWS infra and/or use-knowledge-wiki "
+            "MCP AgentCore Runtime"
+        )
+    )
+    parser.add_argument(
+        "--use-knowledge-wiki-only",
+        action="store_true",
+        help="Deploy only the use-knowledge-wiki MCP runtime "
+        "(MCP/use-knowledge-wiki/installer.py).",
+    )
+    parser.add_argument(
+        "--skip-use-knowledge-wiki",
+        action="store_true",
+        help="Skip use-knowledge-wiki MCP deploy after infra (default: skip; "
+        "MCP is opt-in via --use-knowledge-wiki-only or a follow-up run).",
+    )
+    args = parser.parse_args(argv)
+    if args.use_knowledge_wiki_only:
+        raise SystemExit(deploy_use_knowledge_wiki_mcp())
+
     logger.info("=" * 60)
     logger.info("Starting AWS Infrastructure Deployment")
     logger.info("=" * 60)
@@ -2176,4 +2221,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    main(sys.argv[1:])

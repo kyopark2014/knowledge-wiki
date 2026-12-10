@@ -85,8 +85,36 @@ export interface KnowledgeWikiListResult {
   doc_count: number;
 }
 
+export interface KnowledgeWikiDistillStep {
+  id: string;
+  label: string;
+  status: "pending" | "active" | "done" | "error" | string;
+}
+
 export interface KnowledgeWikiDistillResult {
-  ok: boolean;
+  ok?: boolean;
+  status?: string;
+  message?: string | null;
+  error?: string | null;
+  phase?: string | null;
+  steps?: KnowledgeWikiDistillStep[];
+  progress?: {
+    pct?: number | null;
+    phase?: string | null;
+    batch_i?: number | null;
+    batch_n?: number | null;
+    batches?: number | null;
+  } | null;
+  result?: {
+    ok?: boolean;
+    wiki_dir?: string;
+    batches?: number;
+    documents_filed?: number;
+    resolved?: number;
+    failures?: unknown[];
+    pages?: string[];
+    changes?: unknown;
+  } | null;
   wiki_dir?: string;
   batches?: number;
   documents_filed?: number;
@@ -291,6 +319,8 @@ export const api = {
       method: "POST",
       body: JSON.stringify(body ?? {}),
     }),
+  getKnowledgeWikiDistillStatus: () =>
+    request<KnowledgeWikiDistillResult>("/api/knowledge-wiki/distill/status"),
   uploadKnowledgeWikiFile: async (
     file: File,
     options?: { parse?: boolean },

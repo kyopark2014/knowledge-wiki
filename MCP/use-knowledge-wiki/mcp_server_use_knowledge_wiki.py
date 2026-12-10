@@ -25,8 +25,9 @@ INSTRUCTIONS = """\
 You query a Knowledge Wiki: documents uploaded to docs/, converted to wiki/
 markdown, then distilled into entities/relations/metrics/open_questions.
 
-Default actor_id is kyopark2014@gmail.com (tools apply this when omitted or
-when a nickname without @ is passed). Prefer the real Google login email.
+actor_id is the per-user wiki owner (login id such as ksdyb). Pass the host-
+provided actor_id unchanged. Only when omitted do tools fall back to
+kyopark2014@gmail.com. Do not substitute the vault Google email.
 
 Critical rules:
 1. Paths are wiki-relative, e.g. entities/acme.md, _index.md, sources/note.md

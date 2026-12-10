@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import sys
+import threading
 import traceback
 from pathlib import Path
 from typing import Any
@@ -25,6 +26,98 @@ if str(_KIT_ROOT) not in sys.path:
     sys.path.insert(0, str(_KIT_ROOT))
 
 _configured = False
+
+_DISTILL_PHASE_META = (
+    ("extract", "Extract"),
+    ("resolve", "Resolve"),
+    ("analyze", "Analyze"),
+    ("organize", "Organize"),
+)
+
+_distill_lock = threading.Lock()
+_distill_states: dict[str, dict[str, Any]] = {}
+_distill_running: set[str] = set()
+
+
+def _distill_key(user_id: str | None) -> str:
+    return _user_segment(user_id) or "default"
+
+
+def _default_distill_steps() -> list[dict[str, str]]:
+    return [
+        {"id": phase_id, "label": label, "status": "pending"}
+        for phase_id, label in _DISTILL_PHASE_META
+    ]
+
+
+def _default_distill_state(user_id: str | None) -> dict[str, Any]:
+    return {
+        "status": "idle",
+        "message": None,
+        "error": None,
+        "phase": None,
+        "steps": _default_distill_steps(),
+        "progress": {"pct": None, "phase": None},
+        "result": None,
+    }
+
+
+def _get_distill_state(user_id: str | None) -> dict[str, Any]:
+    key = _distill_key(user_id)
+    with _distill_lock:
+        state = _distill_states.get(key)
+        if state is None:
+            state = _default_distill_state(user_id)
+            _distill_states[key] = state
+        return dict(state)
+
+
+def _update_distill_state(user_id: str | None, **updates: Any) -> dict[str, Any]:
+    key = _distill_key(user_id)
+    with _distill_lock:
+        state = _distill_states.get(key)
+        if state is None:
+            state = _default_distill_state(user_id)
+            _distill_states[key] = state
+        progress = updates.pop("progress", None)
+        steps = updates.pop("steps", None)
+        state.update(updates)
+        if progress is not None and isinstance(progress, dict):
+            merged = dict(state.get("progress") or {})
+            merged.update(progress)
+            state["progress"] = merged
+        if steps is not None:
+            state["steps"] = steps
+        return dict(state)
+
+
+def _steps_for_phase(phase: str | None, *, error: bool = False) -> list[dict[str, str]]:
+    order = [p for p, _ in _DISTILL_PHASE_META]
+    if phase == "done":
+        return [
+            {"id": pid, "label": label, "status": "done"}
+            for pid, label in _DISTILL_PHASE_META
+        ]
+    if phase == "prepare" or not phase:
+        return _default_distill_steps()
+    try:
+        idx = order.index(phase)
+    except ValueError:
+        return _default_distill_steps()
+    steps: list[dict[str, str]] = []
+    for i, (pid, label) in enumerate(_DISTILL_PHASE_META):
+        if i < idx:
+            status = "done"
+        elif i == idx:
+            status = "error" if error else "active"
+        else:
+            status = "pending"
+        steps.append({"id": pid, "label": label, "status": status})
+    return steps
+
+
+def get_distill_status(user_id: str) -> dict[str, Any]:
+    return _get_distill_state(user_id)
 
 
 def _user_segment(user_id: str | None) -> str:
@@ -244,6 +337,7 @@ def run_distill(
     filenames: list[str] | None = None,
     resolve_limit: int = 10,
     max_concurrency: int = 2,
+    on_progress=None,
 ):
     ensure_configured()
     from knowledge_wiki.distill import distill
@@ -254,7 +348,140 @@ def run_distill(
         filenames=filenames,
         resolve_limit=resolve_limit,
         max_concurrency=max_concurrency,
+        on_progress=on_progress,
     )
+
+
+def _run_distill_job(
+    user_id: str,
+    *,
+    filenames: list[str] | None,
+    resolve_limit: int,
+    max_concurrency: int,
+) -> None:
+    key = _distill_key(user_id)
+
+    def on_progress(phase: str, message: str, extra: dict[str, Any]) -> None:
+        pct = extra.get("pct")
+        _update_distill_state(
+            user_id,
+            status="running",
+            phase=phase if phase != "done" else "organize",
+            message=message,
+            error=None,
+            steps=_steps_for_phase("done" if phase == "done" else phase),
+            progress={
+                "pct": pct,
+                "phase": phase,
+                "batch_i": extra.get("batch_i"),
+                "batch_n": extra.get("batch_n"),
+                "batches": extra.get("batches"),
+            },
+        )
+
+    try:
+        _update_distill_state(
+            user_id,
+            status="running",
+            phase="extract",
+            message="증류를 시작합니다…",
+            error=None,
+            result=None,
+            steps=_steps_for_phase("extract"),
+            progress={"pct": 0, "phase": "extract"},
+        )
+        result = run_distill(
+            user_id,
+            filenames=filenames,
+            resolve_limit=resolve_limit,
+            max_concurrency=max_concurrency,
+            on_progress=on_progress,
+        )
+        failures = list(result.failures or [])
+        ok = not failures or bool(result.pages)
+        summary = (
+            f"증류 완료 · pages {len(result.pages)} · filed {len(result.documents_filed)}"
+            f" · resolved {result.resolved}"
+            + (f" · failures {len(failures)}" if failures else "")
+        )
+        _update_distill_state(
+            user_id,
+            status="error" if failures and not result.pages else "ready",
+            phase="done",
+            message=summary,
+            error=(failures[0].get("reason") if failures and not ok else None),
+            steps=_steps_for_phase("done", error=bool(failures and not result.pages)),
+            progress={"pct": 100, "phase": "done"},
+            result={
+                "ok": True,
+                "wiki_dir": str(result.wiki_dir),
+                "batches": result.batches,
+                "documents_filed": len(result.documents_filed),
+                "resolved": result.resolved,
+                "failures": failures,
+                "pages": list(result.pages.keys()),
+                "changes": result.changes,
+            },
+        )
+    except Exception as exc:
+        logger.exception("distill job failed")
+        phase = (_get_distill_state(user_id).get("phase") or "extract")
+        known = {p for p, _ in _DISTILL_PHASE_META}
+        _update_distill_state(
+            user_id,
+            status="error",
+            message=str(exc),
+            error=str(exc),
+            steps=_steps_for_phase(
+                phase if phase in known else "extract", error=True
+            ),
+            progress={"pct": None, "phase": phase},
+        )
+    finally:
+        with _distill_lock:
+            _distill_running.discard(key)
+
+
+def start_distill(
+    user_id: str,
+    *,
+    filenames: list[str] | None = None,
+    resolve_limit: int = 10,
+    max_concurrency: int = 2,
+) -> dict[str, Any]:
+    """Queue extract→resolve→analyze→organize in a background thread."""
+    ensure_configured()
+    key = _distill_key(user_id)
+    with _distill_lock:
+        if key in _distill_running:
+            state = dict(_distill_states.get(key) or _default_distill_state(user_id))
+            state["message"] = state.get("message") or "이미 증류가 실행 중입니다."
+            return state
+        _distill_running.add(key)
+
+    _update_distill_state(
+        user_id,
+        status="queued",
+        phase="extract",
+        message="증류 작업을 대기열에 넣었습니다…",
+        error=None,
+        result=None,
+        steps=_default_distill_steps(),
+        progress={"pct": 0, "phase": "extract"},
+    )
+    thread = threading.Thread(
+        target=_run_distill_job,
+        kwargs={
+            "user_id": user_id,
+            "filenames": filenames,
+            "resolve_limit": resolve_limit,
+            "max_concurrency": max_concurrency,
+        },
+        name=f"kw-distill-{key}",
+        daemon=True,
+    )
+    thread.start()
+    return _get_distill_state(user_id)
 
 
 def ensure_configured() -> None:
