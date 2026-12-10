@@ -1,0 +1,16 @@
+.DS_Store
+**/.DS_Store
+application/web/node_modules/
+application/web/dist/
+application/.session_storage/
+application/data/
+**/__pycache__/
+*.pyc
+*.py[cod]
+.venv/
+venv/
+.env
+.env.*
+
+# nested clone (separate repo); do not vendor as submodule gitlink
+application/ob-note/

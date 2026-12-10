@@ -1,0 +1,14 @@
+{
+  "MCP": [
+    "web_fetch",
+    "websearch",
+    "aws documentation",
+    "memory",
+    "korea-weather",
+    "use-knowledge-wiki"
+  ],
+  "SKILL": [
+    "skill-creator",
+    "korea-weather"
+  ]
+}
