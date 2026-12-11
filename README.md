@@ -1,6 +1,6 @@
 # Knowledge Wiki
 
-문서를 **한 번 읽어 마크다운 지식 위키로 증류**하고, 이후 질문은 원본이 아니라 **위키를 읽기 전용으로** 답하는 프로젝트입니다. Anthropic [Claude Knowledge Wiki](https://github.com/anthropics/claude-quickstarts/tree/main/managed-agents/knowledge-wiki) cookbook의 아이디어(출처·충돌·이력 보존)를, AWS Bedrock·FastAPI·LangGraph·MCP 위에 재구현합니다.
+문서를 **한 번 읽어 마크다운 지식 위키로 증류(Distillation)**하고, 이후 질문은 원본이 아니라 **위키를 읽기 전용으로** 답하는 프로젝트입니다. Anthropic [Claude Knowledge Wiki](https://github.com/anthropics/claude-quickstarts/tree/main/managed-agents/knowledge-wiki) cookbook의 아이디어(출처·충돌·이력 보존)를, AWS Bedrock·FastAPI·LangGraph·MCP 위에 재구현합니다.
 
 | 단계 | 하는 일 |
 |------|---------|
