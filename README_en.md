@@ -120,7 +120,7 @@ Unlike RAG that searches originals on every question, you **pre-compile a wiki**
 | Provenance | Per chunk | Varies per note | **Per fact line** |
 | Best for | Large, frequently changing corpora | Personal second brain | Diligence · legal discovery · product docs |
 
-If documents change often, rebuild cost favors RAG; if they change slowly and questions repeat, the wiki wins. Benchmarks (per README): core-tier build ~23 min · ~$16–19; answer cost ~1/15 of large-model original search; break-even ~240 questions.
+If documents change often, rebuild cost favors RAG; if they change slowly and questions repeat, the wiki wins. Benchmarks (per README): core-tier build 23 min · ~$16–19; answer cost ~1/15 of large-model original search; break-even ~240 questions.
 
 ### AWS perspective
 
@@ -480,7 +480,7 @@ Local MCP:
 
 - **Tools**: `wiki_health`, `wiki_distill`, `wiki_tree`, `wiki_list`, `wiki_read`, `wiki_search`, `wiki_grep`, `wiki_graph`
 - **Skills over MCP**: `skill://my-knowledge-wiki/SKILL.md` (`server/discover` → `skills/list`)
-- **MCP Apps**: `ui://knowledge-wiki/viewer.html`
+- **MCP Apps**: `ui://knowledge-wiki/viewer.html` (graph viewer for `wiki_graph` only)
 
 ```bash
 cd MCP/use-knowledge-wiki
@@ -502,6 +502,47 @@ Register `use-knowledge-wiki` in `mcp.list` / `favorite_tools.json`. Local URLs 
 Filesystem mode (default): `SESSION_STORAGE_DIR` + kit. HTTP mode: `KNOWLEDGE_WIKI_API_URL` → the wiki/distill API above.
 
 Default `actor_id`: `kyopark2014@gmail.com` (if only a nickname arrives, the server normalizes to the default).
+
+### wiki_graph implementation
+
+A read tool that turns the `[[wikilink]]`s between wiki pages into nodes and edges and shows them as a graph. It uses no LLM or embeddings: it just extracts links from markdown with a regex. Of the MCP tools, only `wiki_graph` is bound to an MCP App (`ui://knowledge-wiki/viewer.html`). The other read tools return JSON text only, so no raw-JSON panel appears in the host UI.
+
+![wiki_graph result (sample-wiki)](MCP/use-knowledge-wiki/docs/wiki-graph.png)
+
+**Meaning**: In a distilled wiki, entities point at each other with `[[links]]`, so the link structure is a map of the knowledge. When unrelated documents are distilled together they split into differently colored clusters (above: Entra ID/gateway in blue, Samsung insurance in orange). Large nodes are central concepts that receive many links; gray dots are documents not linked to any entity. Question answering follows `_index.md` → `wiki_read` and does not call `wiki_graph`; it is for people to inspect the wiki's structure.
+
+**Call path**:
+
+```text
+wiki_graph (MCP/use-knowledge-wiki/wiki_apps.py)
+  → wiki_client.call("graph", limit=200)        # S3 pull → kit, or HTTP /wiki/graph
+  → knowledge_wiki.wiki_query.graph()
+  → CallToolResult(structured_content={ok, kind:"graph", nodes, edges})
+  → host forwards it to the viewer iframe as ui/notifications/tool-result
+  → ui/dist/wiki-viewer.html draws a force-directed graph on a canvas
+```
+
+**`graph()` processing** (`knowledge_wiki/wiki_query.py`):
+
+1. Walk every `.md`, skipping `_schema.md`, `SKILL.md` and `sources/`. This keeps illustrative example links (`[[slug]]`, `[[A]]`, ...) from becoming fake nodes.
+2. The node id is the file name (slug). Files that share a slug, such as `entities/entra-id.md` and `metrics/entra-id.md`, merge into one node and all their paths are recorded in `paths`.
+3. Each `[[target]]` in the body (for `[[a|alias]]`, the part before `|`) becomes an edge. Self-links, duplicates and links to pages that do not exist are dropped. Collection stops when edges reach `limit` (default 200).
+4. Connected components are computed without the hubs (`_index`, `escalations`) and assigned as `group`. Nodes that have an entity file are used as seeds first, so a cluster is named after an entity; isolated nodes get an empty `group`.
+
+```json
+{
+  "nodes": [{"id": "entra-id", "path": "entities/entra-id.md",
+             "paths": ["entities/entra-id.md", "metrics/entra-id.md"],
+             "name": "entra-id.md", "kind": "entity", "group": "llm-gateway-poc"}],
+  "edges": [{"from": "entra-id", "to": "app-roles", "from_path": "entities/entra-id.md"}]
+}
+```
+
+`kind` is `entity` (has a file under entities/), `hub` (`_index`, `escalations`) or `document` (anything else). The existing fields (`id`, `path`, `name`, `from`, `to`, `from_path`) are kept and only `paths`, `kind` and `group` were added, so callers of the HTTP `/wiki/graph` stay compatible.
+
+**Viewer** (`MCP/use-knowledge-wiki/ui/dist/wiki-viewer.html`): reads `nodes`/`edges` from the `structuredContent` received in the `message` event and draws them on a canvas without any library. Node size reflects the number of links and color reflects `group`; you can drag nodes or click one to highlight its neighbors.
+
+**Limits**: Relation names (`sells`, `governed_by`, ...) are not carried on edges, so their meaning requires reading `relations/*.md`. If `limit` is hit, edges from later files in walk order are dropped, and labels overlap once there are several hundred nodes.
 
 ### 7) Differences from Anthropic original (summary)
 
@@ -689,7 +730,7 @@ The core MCP is [`MCP/use-knowledge-wiki`](MCP/use-knowledge-wiki). It speaks St
 | Role | Per-user Knowledge Wiki query · search · distill trigger |
 | Transport | Streamable-HTTP (`stateless_http`) — local `:8011` or AgentCore Runtime |
 | Skills | `skill://my-knowledge-wiki/SKILL.md` — wiki Q&A rules · tool guidance |
-| MCP Apps | `ui://knowledge-wiki/viewer.html` — viewer for tree/list/read/search/grep/graph results |
+| MCP Apps | `ui://knowledge-wiki/viewer.html` — viewer that draws `wiki_graph` results as a graph |
 | Scope | Per-`actor_id` (logged-in user) session wiki. Default `kyopark2014@gmail.com` only when empty |
 
 ### Tools
@@ -698,9 +739,9 @@ The core MCP is [`MCP/use-knowledge-wiki`](MCP/use-knowledge-wiki). It speaks St
 |------|------|------|
 | `wiki_health` | tool | Storage health |
 | `wiki_distill` | tool | extract → resolve → analyze → organize (needs host FastAPI + Bedrock) |
-| `wiki_tree` / `wiki_list` / `wiki_read` | apps | Tree · list · page body |
-| `wiki_search` / `wiki_grep` | apps | Full-text / regex search |
-| `wiki_graph` | apps | Wikilink graph (nodes/edges) |
+| `wiki_tree` / `wiki_list` / `wiki_read` | tool | Tree · list · page body (JSON text, no UI) |
+| `wiki_search` / `wiki_grep` | tool | Full-text / regex search (JSON text, no UI) |
+| `wiki_graph` | app | Wikilink graph (nodes/edges/group) + interactive viewer |
 
 Paths are wiki-relative (e.g. `entities/acme.md`, `_index.md`). The Agent starts from `_index.md` or `wiki_tree`, keeps `[source \| as-of]` on facts, and does not guess missing pages. Call `wiki_distill` only when the user asks to rebuild/distill.
 
