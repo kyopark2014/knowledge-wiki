@@ -1,6 +1,6 @@
 # Knowledge Wiki
 
-문서를 한 번 읽어 마크다운 지식 위키로 증류(Distillation)하고, 이후 질문은 원본이 아니라 **위키를 읽기 전용으로** 답하는 프로젝트입니다. Anthropic [Claude Knowledge Wiki](https://github.com/anthropics/claude-quickstarts/tree/main/managed-agents/knowledge-wiki) cookbook의 아이디어(출처·충돌·이력 보존)를, AWS Bedrock·FastAPI·LangGraph·MCP 위에 재구현합니다.
+문서를 한 번 읽어 마크다운 지식 위키로 증류(distill)하고, 이후 질문은 원본이 아니라 **위키를 읽기 전용으로** 답하는 프로젝트입니다. Anthropic [Claude Knowledge Wiki](https://github.com/anthropics/claude-quickstarts/tree/main/managed-agents/knowledge-wiki) cookbook의 아이디어(출처·충돌·이력 보존)를, AWS Bedrock·FastAPI·LangGraph·MCP 위에 재구현합니다.
 
 | 단계 | 하는 일 |
 |------|---------|
@@ -120,7 +120,7 @@ Anthropic이 [`anthropics/claude-quickstarts` → `managed-agents/knowledge-wiki
 | 출처 | 청크 단위 | 노트마다 상이 | **사실 한 줄마다** |
 | 적합한 경우 | 자주 바뀌는 대량 문서 | 개인 second brain | 실사·법률 discovery·제품 문서 지원 |
 
-문서가 자주 바뀌면 재구축 비용이 커져 RAG가 유리할 수 있고, **천천히 바뀌고 질문이 반복**되면 위키가 유리합니다. 벤치마크(README 기준): core 티어 구축 ~23분·~$16–19, 답변 단가는 원본 검색 대형 모델 대비 약 1/15, 손익분기 ~240질문.
+문서가 자주 바뀌면 재구축 비용이 커져 RAG가 유리할 수 있고, **천천히 바뀌고 질문이 반복**되면 위키가 유리합니다. 벤치마크(README 기준): core 티어 구축 23분·~$16–19, 답변 단가는 원본 검색 대형 모델 대비 약 1/15, 손익분기 ~240질문.
 
 ### AWS 관점
 
