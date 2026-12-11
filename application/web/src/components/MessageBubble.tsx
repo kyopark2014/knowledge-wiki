@@ -106,6 +106,7 @@ function splitAttachmentRefs(refs: string[]): {
   const imageUrls: string[] = [];
   const filePaths: string[] = [];
   for (const ref of refs) {
+    if (!ref || !ref.trim()) continue;
     if (isHttpImageRef(ref)) imageUrls.push(ref);
     else filePaths.push(ref);
   }

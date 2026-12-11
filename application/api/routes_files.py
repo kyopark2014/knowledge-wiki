@@ -158,8 +158,11 @@ def _build_simple_text_viewer(filename: str, body: str) -> str:
 """
 
 
+_WIKI_SEARCH_DIRS = ("", "sources", "entities", "relations", "metrics", "open_questions")
+
+
 def _resolve_wiki_file(user_id: str | None, name: str) -> str | None:
-    """Find a distilled wiki page by file name (wiki root, then sources/)."""
+    """Find a distilled wiki page by file name, searching the folders in _WIKI_SEARCH_DIRS order."""
     import unicodedata
 
     from application.services.knowledge_wiki_host import ensure_configured
@@ -171,8 +174,8 @@ def _resolve_wiki_file(user_id: str | None, name: str) -> str | None:
     if not safe or safe in {".", ".."}:
         return None
     root = Path(wiki_dir(user_id)).resolve()
-    for base in (root, root / "sources"):
-        candidate = (base / safe).resolve()
+    for sub in _WIKI_SEARCH_DIRS:
+        candidate = ((root / sub) / safe).resolve()
         try:
             candidate.relative_to(root)
         except ValueError:

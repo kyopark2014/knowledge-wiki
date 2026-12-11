@@ -2551,6 +2551,7 @@ async def _run_langgraph_agent_impl(
             content, urls, refs = get_tool_info(tool_name, tool_result_text)
             if refs:
                 references.extend(refs)
+            urls = [u for u in urls if isinstance(u, str) and u.strip()]
             if urls:
                 artifacts.extend(urls)
             if content:
