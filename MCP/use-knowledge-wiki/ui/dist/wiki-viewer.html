@@ -23,6 +23,10 @@
     #stats, #info { color: var(--muted); font-variant-numeric: tabular-nums; }
     .stage { position: relative; background: var(--surface); }
     canvas { display: block; width: 100%; height: 420px; touch-action: none; }
+    html.fs, html.fs body { height: 100%; }
+    html.fs body { display: flex; flex-direction: column; }
+    html.fs .stage { flex: 1; min-height: 0; }
+    html.fs canvas { height: 100%; }
     .legend { position: absolute; left: 10px; bottom: 8px; right: 10px; display: flex; flex-wrap: wrap; gap: 2px 12px; font-size: 11px; color: var(--muted); pointer-events: none; }
     .legend i { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 4px; }
     .tip { position: absolute; display: none; pointer-events: none; background: var(--fg); color: var(--bg); font-size: 11px; padding: 3px 7px; border-radius: 5px; white-space: nowrap; }
@@ -145,8 +149,38 @@
       const out = edges.filter(e => e.a === n).length, inn = edges.filter(e => e.b === n).length;
       info.innerHTML = `<b>${n.id}</b> · ${(n.paths || [n.path]).join(", ")} · 나가는 링크 ${out} · 들어오는 링크 ${inn}`;
     }
-    window.addEventListener("resize", () => { resize(); alpha = Math.max(alpha, .5); });
-    window.addEventListener("message", ev => { const d = payload(ev.data); if (d) load(d); });
+    window.addEventListener("resize", () => { resize(); alpha = Math.max(alpha, .5); reportSize(); });
+    window.addEventListener("message", ev => {
+      const m = ev.data;
+      if (m && m.jsonrpc === "2.0" && m.method === "ui/notifications/host-context-changed") {
+        document.documentElement.classList.toggle("fs", m.params?.displayMode === "fullscreen");
+        resize(); alpha = Math.max(alpha, .5); reportSize();
+      }
+      const d = payload(m); if (d) { load(d); reportSize(); }
+    });
+
+    // MCP Apps: tell the host how tall this view is, otherwise it stays at its default (~160px).
+    let rpcId = 0, lastH = 0;
+    const send = (method, params, withId) => {
+      const msg = { jsonrpc: "2.0", method, params };
+      if (withId) msg.id = ++rpcId;
+      parent.postMessage(msg, "*");
+    };
+    function reportSize() {
+      if (document.documentElement.classList.contains("fs")) return;
+      const h = Math.ceil(document.documentElement.getBoundingClientRect().height);
+      if (h > 0 && h !== lastH) { lastH = h; send("ui/notifications/size-changed", { width: Math.ceil(document.documentElement.clientWidth), height: h }); }
+    }
+    send("ui/initialize", { appInfo: { name: "knowledge-wiki-graph", version: "1.0.0" }, appCapabilities: { availableDisplayModes: ["inline", "fullscreen"] }, protocolVersion: "2026-01-26" }, true);
+    window.addEventListener("message", ev => {
+      const m = ev.data;
+      if (m && m.jsonrpc === "2.0" && m.id === 1 && m.result) {
+        send("ui/notifications/initialized", {});
+        reportSize();
+      }
+    });
+    if (typeof ResizeObserver !== "undefined") new ResizeObserver(reportSize).observe(document.body);
+    reportSize();
   </script>
 </body>
 </html>
