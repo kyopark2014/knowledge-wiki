@@ -755,6 +755,11 @@ Distill 버튼을 선택하여 아래와 같이 변환을 수행합니다.
 
 <img width="409" height="384" alt="image" src="https://github.com/user-attachments/assets/48123134-5194-42d3-9c4b-c1c89384e29b" />
 
+이후 검색을 하면 아래와 같은 결과를 얻습니다.
+
+<img width="841" height="385" alt="image" src="https://github.com/user-attachments/assets/5a8ab7ed-f588-489c-8514-3c42309748bd" />
+
+<img width="838" height="406" alt="image" src="https://github.com/user-attachments/assets/d31a8760-ce48-499b-9fa4-e3c968e876a9" />
 
 
 ## Reference
