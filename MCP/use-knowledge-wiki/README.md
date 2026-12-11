@@ -8,7 +8,8 @@ Knowledge Wiki용 Streamable-HTTP MCP (Skills over MCP + MCP Apps).
 |------|------|-------------|
 | `wiki_health` | tool | storage health |
 | `wiki_distill` | tool | extract→resolve→analyze→organize (needs host API) |
-| `wiki_tree` / `wiki_list` / `wiki_read` / `wiki_search` / `wiki_grep` / `wiki_graph` | apps | read + `ui://knowledge-wiki/viewer.html` |
+| `wiki_tree` / `wiki_list` / `wiki_read` / `wiki_search` / `wiki_grep` | tool | read-only (JSON text, no UI) |
+| `wiki_graph` | app | wikilink graph + interactive viewer `ui://knowledge-wiki/viewer.html` |
 
 Skill: `skill://my-knowledge-wiki/SKILL.md`
 
@@ -67,6 +68,71 @@ Local host distill/sync publishes the full tree to
 
 Default `actor_id` fallback: `kyopark2014@gmail.com` (pass login id such as `ksdyb`)
 
+## wiki_graph
+
+위키 페이지 사이의 `[[wikilink]]`를 노드와 엣지로 바꿔 보여주는 도구입니다. LLM이나 임베딩을 쓰지 않고 마크다운에서 링크를 정규식으로 추출하는 것이 전부이며, `wiki_graph`만 MCP App(`ui://knowledge-wiki/viewer.html`)에 연결되어 결과를 그래프로 그립니다.
+
+![wiki_graph 결과 (sample-wiki)](docs/wiki-graph.png)
+
+### 의미
+
+- 위키는 엔티티끼리 `[[링크]]`로 서로를 가리키므로, 링크 구조는 곧 지식의 지도입니다.
+- 서로 무관한 문서를 함께 증류하면 색이 다른 덩어리로 갈라집니다. 위 그림에서는 Entra ID/게이트웨이(파랑)와 삼성 보험(주황)이 분리됩니다.
+- 큰 노드는 링크를 많이 받는 중심 개념입니다(`entra-id-setup-guide`, `samsung-internet-term-life-2301`).
+- 진회색은 `_index`, `escalations` 같은 허브 문서로, 모든 도메인을 연결하지만 덩어리 구분에는 쓰이지 않습니다.
+- 회색 점(연결 없음)은 어떤 엔티티와도 링크되지 않은 문서입니다. 증류 후 정리가 필요한 후보입니다.
+
+질문 답변에는 `_index.md` → `wiki_read` 경로를 쓰고 `wiki_graph`는 호출하지 않습니다. 위키 구조를 사람이 훑어보고 점검하는 용도입니다.
+
+### 동작
+
+```
+wiki_graph (wiki_apps.py)
+  → wiki_client.call("graph", limit=200)
+  → (S3 pull →) knowledge_wiki.wiki_query.graph()
+  → CallToolResult(structured_content={ok, kind:"graph", nodes, edges})
+  → 호스트가 ui/notifications/tool-result 로 viewer iframe에 전달
+  → ui/dist/wiki-viewer.html 이 canvas에 force-directed 그래프로 렌더링
+```
+
+`graph()` ([wiki_query.py](../../knowledge_wiki/wiki_query.py))의 처리 순서:
+
+1. 위키의 모든 `.md`를 순회합니다. `_schema.md`, `SKILL.md`, `sources/`는 제외합니다. 설명용 예시 링크(`[[slug]]`, `[[A]]` 등)가 노드로 잡히는 것을 막기 위해서입니다.
+2. 노드 id는 파일명(slug)입니다. `entities/entra-id.md`와 `metrics/entra-id.md`처럼 slug가 같은 파일은 한 노드로 합치고 `paths`에 모두 기록합니다.
+3. 본문의 `[[대상]]`(`[[a|별칭]]`은 `|` 앞부분)마다 엣지를 만듭니다. 자기 자신 링크, 중복 링크, 대상 페이지가 없는 링크는 버립니다.
+4. 엣지가 `limit`(기본 200)개가 되면 멈춥니다.
+5. 허브(`_index`, `escalations`)를 뺀 연결 요소를 계산해 `group`을 붙입니다. 엔티티 파일이 있는 노드를 먼저 시드로 삼으므로 덩어리 이름이 엔티티 이름이 됩니다. 혼자인 노드는 `group`이 빈 문자열입니다.
+
+반환 형식:
+
+```json
+{
+  "nodes": [
+    {"id": "entra-id", "path": "entities/entra-id.md",
+     "paths": ["entities/entra-id.md", "metrics/entra-id.md"],
+     "name": "entra-id.md", "kind": "entity", "group": "llm-gateway-poc"}
+  ],
+  "edges": [
+    {"from": "entra-id", "to": "app-roles", "from_path": "entities/entra-id.md"}
+  ]
+}
+```
+
+`kind`는 `entity`(entities/에 파일 있음), `hub`(`_index`, `escalations`), `document`(그 외) 중 하나입니다.
+
+### viewer ([ui/dist/wiki-viewer.html](ui/dist/wiki-viewer.html))
+
+- `message` 이벤트로 받은 `structuredContent`에서 `nodes`/`edges`를 읽습니다. 라이브러리 없이 canvas에 직접 그립니다.
+- 노드 크기는 연결 수, 색은 `group`, 라벨은 연결 3개 이상이거나 선택된 노드에만 표시합니다.
+- 노드를 끌어 움직이고, 클릭하면 이웃 노드만 강조되며 하단에 파일 경로와 들어오는/나가는 링크 수가 나옵니다.
+- 노드가 없으면 Distill을 먼저 실행하라는 안내를 보여줍니다.
+
+### 한계
+
+- 관계 이름(`sells`, `governed_by` 등)은 엣지에 담기지 않습니다. 링크가 있다는 사실만 표현합니다. 관계의 의미는 `relations/*.md`를 읽어야 합니다.
+- `limit`에 걸리면 파일 순회 순서상 뒤쪽 파일의 엣지가 빠집니다.
+- 노드 수가 수백 개를 넘으면 라벨이 겹치므로 `limit`과 `group`으로 줄여서 봐야 합니다.
+
 ## 질문 처리 흐름
 
 Claude(MCP Host)가 질문을 받으면 다음 순서로 동작합니다.
@@ -109,7 +175,7 @@ wiki_client.call(op, actor_id, ...)
 | `wiki_graph` | 위키링크 그래프 (노드/엣지) |
 | `wiki_distill` | 소스 문서 → 위키 재증류 (사용자 명시 요청 시만) |
 
-각 도구는 `ui://knowledge-wiki/viewer.html` 리소스 URI와 연결되어 MCP Apps UI에서 결과를 시각화합니다.
+`wiki_graph`만 `ui://knowledge-wiki/viewer.html`과 연결된 MCP App이며, 나머지 도구는 UI 없이 JSON 텍스트만 반환합니다. viewer는 노드/엣지를 force-directed 그래프로 그리고, `graph()`가 `_schema`/`SKILL`/`sources/`를 제외하고 같은 slug의 파일을 한 노드로 합치며 `kind`(entity/hub/document)와 `group`(연결 덩어리)을 붙여 줍니다.
 
 ### 3단계 — actor_id 격리
 

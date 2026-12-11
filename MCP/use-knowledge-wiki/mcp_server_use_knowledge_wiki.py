@@ -82,6 +82,67 @@ def wiki_health(actor_id: str = wiki.DEFAULT_ACTOR_ID) -> str:
 
 
 @mcp.tool()
+def wiki_tree(actor_id: str = wiki.DEFAULT_ACTOR_ID) -> str:
+    """Return the Knowledge Wiki file tree (entities/relations/sources/…)."""
+    try:
+        return _ok(wiki.call("tree", actor_id=_require_actor(actor_id)))
+    except Exception as e:
+        return _err(e)
+
+
+@mcp.tool()
+def wiki_list(
+    actor_id: str = wiki.DEFAULT_ACTOR_ID,
+    prefix: str = "",
+    ext: str = "md",
+) -> str:
+    """List wiki markdown files under a prefix (e.g. entities, sources)."""
+    try:
+        uid = _require_actor(actor_id)
+        return _ok(wiki.call("list", actor_id=uid, prefix=prefix, ext=ext))
+    except Exception as e:
+        return _err(e)
+
+
+@mcp.tool()
+def wiki_read(path: str, actor_id: str = wiki.DEFAULT_ACTOR_ID) -> str:
+    """Read a wiki page by relative path (e.g. entities/acme.md, _index.md)."""
+    try:
+        uid = _require_actor(actor_id)
+        return _ok(wiki.call("read", actor_id=uid, path=path))
+    except Exception as e:
+        return _err(e)
+
+
+@mcp.tool()
+def wiki_search(
+    query: str,
+    actor_id: str = wiki.DEFAULT_ACTOR_ID,
+    limit: int = 30,
+) -> str:
+    """Full-text search across Knowledge Wiki markdown pages."""
+    try:
+        uid = _require_actor(actor_id)
+        return _ok(wiki.call("search", actor_id=uid, query=query, limit=limit))
+    except Exception as e:
+        return _err(e)
+
+
+@mcp.tool()
+def wiki_grep(
+    pattern: str,
+    actor_id: str = wiki.DEFAULT_ACTOR_ID,
+    limit: int = 50,
+) -> str:
+    """Regex grep over Knowledge Wiki pages."""
+    try:
+        uid = _require_actor(actor_id)
+        return _ok(wiki.call("grep", actor_id=uid, pattern=pattern, limit=limit))
+    except Exception as e:
+        return _err(e)
+
+
+@mcp.tool()
 def wiki_distill(
     actor_id: str = wiki.DEFAULT_ACTOR_ID,
     resolve_limit: int = 10,

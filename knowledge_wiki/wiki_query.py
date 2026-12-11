@@ -147,25 +147,84 @@ def grep(
     return {"matches": matches, "pattern": pattern, "count": len(matches)}
 
 
+_GRAPH_SKIP_FILES = {"_schema", "SKILL"}
+_GRAPH_SKIP_DIRS = {"sources"}
+_GRAPH_HUBS = {"_index", "escalations"}
+
+
 def graph(user_id: str | None, *, limit: int = 200) -> dict[str, Any]:
+    """Wikilink graph. Skips schema/skill/source files, merges same-slug files.
+
+    Node id is the slug (wikilink target); ``paths`` lists every file for that slug.
+    ``kind`` is entity | hub | document, ``group`` is the connected cluster (hubs
+    excluded) so a UI can color domains. Edges are deduplicated.
+    """
     root = _root(user_id)
     nodes: dict[str, dict[str, Any]] = {}
     edges: list[dict[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    pending: list[tuple[str, str, str]] = []
+
     for path in wiki_fs.list_md_files(root):
         rel = wiki_fs.wiki_rel(root, path)
+        top = rel.split("/", 1)[0] if "/" in rel else ""
         slug = path.stem
-        nodes[slug] = {"id": slug, "path": rel, "name": path.name}
+        if top in _GRAPH_SKIP_DIRS or (not top and slug in _GRAPH_SKIP_FILES):
+            continue
+        node = nodes.setdefault(
+            slug, {"id": slug, "path": rel, "name": path.name, "paths": []}
+        )
+        node["paths"].append(rel)
+        if top == "entities" or node["path"] == f"entities/{slug}.md":
+            node["path"] = rel
         for target in wiki_fs.extract_wikilinks(wiki_fs.read_text(path)):
             t = target.split("|")[0].strip()
-            if not t:
-                continue
-            edges.append({"from": slug, "to": t, "from_path": rel})
-            nodes.setdefault(t, {"id": t, "path": f"entities/{t}.md", "name": t})
-            if len(edges) >= limit:
-                break
+            if t and t != slug:
+                pending.append((slug, t, rel))
+
+    for src, t, rel in pending:
+        if t not in nodes or (src, t) in seen:
+            continue
+        seen.add((src, t))
+        edges.append({"from": src, "to": t, "from_path": rel})
         if len(edges) >= limit:
             break
-    return {"nodes": list(nodes.values()), "edges": edges[:limit]}
+
+    adj: dict[str, set[str]] = {n: set() for n in nodes}
+    for e in edges:
+        if e["from"] not in _GRAPH_HUBS and e["to"] not in _GRAPH_HUBS:
+            adj[e["from"]].add(e["to"])
+            adj[e["to"]].add(e["from"])
+    def is_entity(slug: str) -> bool:
+        return any(p.startswith("entities/") for p in nodes[slug]["paths"])
+
+    group: dict[str, str] = {}
+    for seed in sorted(nodes, key=lambda n: (not is_entity(n), -len(adj[n]), n)):
+        if seed in group or seed in _GRAPH_HUBS:
+            continue
+        members = [seed]
+        group[seed] = seed
+        stack = [seed]
+        while stack:
+            cur = stack.pop()
+            for nxt in adj[cur]:
+                if nxt not in group:
+                    group[nxt] = seed
+                    members.append(nxt)
+                    stack.append(nxt)
+        if len(members) == 1:
+            del group[seed]
+
+    for slug, node in nodes.items():
+        node["kind"] = (
+            "hub"
+            if slug in _GRAPH_HUBS
+            else "entity"
+            if is_entity(slug)
+            else "document"
+        )
+        node["group"] = group.get(slug, "")
+    return {"nodes": list(nodes.values()), "edges": edges}
 
 
 def health(user_id: str | None) -> dict[str, Any]:

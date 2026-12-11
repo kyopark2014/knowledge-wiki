@@ -62,85 +62,11 @@ def _error(exc: Exception) -> CallToolResult:
 
 
 @apps.tool(resource_uri=VIEW_URI, meta={"ui/resourceUri": VIEW_URI})
-def wiki_tree(actor_id: str = wiki.DEFAULT_ACTOR_ID) -> CallToolResult:
-    """Return the Knowledge Wiki file tree (entities/relations/sources/…)."""
-    try:
-        uid = _require_actor(actor_id)
-        return _result("tree", wiki.call("tree", actor_id=uid))
-    except Exception as e:
-        return _error(e)
-
-
-@apps.tool(resource_uri=VIEW_URI, meta={"ui/resourceUri": VIEW_URI})
-def wiki_list(
-    actor_id: str = wiki.DEFAULT_ACTOR_ID,
-    prefix: str = "",
-    ext: str = "md",
-) -> CallToolResult:
-    """List wiki markdown files under a prefix (e.g. entities, sources)."""
-    try:
-        uid = _require_actor(actor_id)
-        return _result(
-            "list", wiki.call("list", actor_id=uid, prefix=prefix, ext=ext)
-        )
-    except Exception as e:
-        return _error(e)
-
-
-@apps.tool(resource_uri=VIEW_URI, meta={"ui/resourceUri": VIEW_URI})
-def wiki_read(
-    path: str,
-    actor_id: str = wiki.DEFAULT_ACTOR_ID,
-) -> CallToolResult:
-    """Read a wiki page by relative path (e.g. entities/acme.md, _index.md)."""
-    try:
-        uid = _require_actor(actor_id)
-        payload = wiki.call("read", actor_id=uid, path=path)
-        return _result("note", payload, text=wiki.to_json({"ok": True, "kind": "note", **payload}))
-    except Exception as e:
-        return _error(e)
-
-
-@apps.tool(resource_uri=VIEW_URI, meta={"ui/resourceUri": VIEW_URI})
-def wiki_search(
-    query: str,
-    actor_id: str = wiki.DEFAULT_ACTOR_ID,
-    limit: int = 30,
-) -> CallToolResult:
-    """Full-text search across Knowledge Wiki markdown pages."""
-    try:
-        uid = _require_actor(actor_id)
-        return _result(
-            "search",
-            wiki.call("search", actor_id=uid, query=query, limit=limit),
-        )
-    except Exception as e:
-        return _error(e)
-
-
-@apps.tool(resource_uri=VIEW_URI, meta={"ui/resourceUri": VIEW_URI})
-def wiki_grep(
-    pattern: str,
-    actor_id: str = wiki.DEFAULT_ACTOR_ID,
-    limit: int = 50,
-) -> CallToolResult:
-    """Regex grep over Knowledge Wiki pages."""
-    try:
-        uid = _require_actor(actor_id)
-        return _result(
-            "grep",
-            wiki.call("grep", actor_id=uid, pattern=pattern, limit=limit),
-        )
-    except Exception as e:
-        return _error(e)
-
-
-@apps.tool(resource_uri=VIEW_URI, meta={"ui/resourceUri": VIEW_URI})
 def wiki_graph(
     actor_id: str = wiki.DEFAULT_ACTOR_ID,
     limit: int = 200,
 ) -> CallToolResult:
-    """Return wikilink graph nodes/edges from the distilled wiki."""
+    """Return the wikilink graph (nodes/edges/groups) and render it as an interactive graph."""
     try:
         uid = _require_actor(actor_id)
         return _result("graph", wiki.call("graph", actor_id=uid, limit=limit))
@@ -151,7 +77,7 @@ def wiki_graph(
 apps.add_html_resource(
     VIEW_URI,
     _load_html(),
-    title="Knowledge Wiki viewer",
-    description="Browse distilled wiki pages, search hits, and wikilink graph",
+    title="Knowledge Wiki graph",
+    description="Interactive wikilink graph of the distilled wiki",
     prefers_border=False,
 )
