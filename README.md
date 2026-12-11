@@ -480,7 +480,7 @@ python uninstaller.py --use-knowledge-wiki-only   # 제거
 
 - **Tools**: `wiki_health`, `wiki_distill`, `wiki_tree`, `wiki_list`, `wiki_read`, `wiki_search`, `wiki_grep`, `wiki_graph`
 - **Skills over MCP**: `skill://my-knowledge-wiki/SKILL.md` (`server/discover` → `skills/list`)
-- **MCP Apps**: `ui://knowledge-wiki/viewer.html`
+- **MCP Apps**: `ui://knowledge-wiki/viewer.html` (`wiki_graph` 전용 그래프 뷰어)
 
 ```bash
 cd MCP/use-knowledge-wiki
@@ -502,6 +502,47 @@ python mcp_server_use_knowledge_wiki.py
 Filesystem 모드(기본): `SESSION_STORAGE_DIR` + kit. HTTP 모드: `KNOWLEDGE_WIKI_API_URL` → 위 wiki/distill API.
 
 기본 `actor_id`: `kyopark2014@gmail.com` (닉네임만 오면 서버가 기본값으로 정규화).
+
+### wiki_graph 구현
+
+위키 페이지 사이의 `[[wikilink]]`를 노드·엣지로 바꿔 그래프로 보여주는 조회 도구입니다. LLM·임베딩 없이 마크다운에서 링크를 정규식으로 추출하는 것이 전부이며, MCP 도구 중 `wiki_graph`만 MCP App(`ui://knowledge-wiki/viewer.html`)에 연결됩니다. 나머지 읽기 도구는 JSON 텍스트만 반환하므로 호스트 UI에 raw JSON 패널이 뜨지 않습니다.
+
+![wiki_graph 결과 (sample-wiki)](MCP/use-knowledge-wiki/docs/wiki-graph.png)
+
+**의미**: 증류된 위키는 엔티티끼리 `[[링크]]`로 서로를 가리키므로 링크 구조가 곧 지식의 지도입니다. 서로 무관한 문서를 함께 증류하면 색이 다른 덩어리로 갈라지고(위 그림: Entra ID/게이트웨이 파랑, 삼성 보험 주황), 큰 노드는 링크를 많이 받는 중심 개념, 회색 점은 어떤 엔티티와도 연결되지 않은 문서입니다. 질문 답변은 `_index.md` → `wiki_read` 경로를 쓰고 `wiki_graph`는 호출하지 않습니다. 위키 구조를 사람이 점검하는 용도입니다.
+
+**호출 경로**:
+
+```text
+wiki_graph (MCP/use-knowledge-wiki/wiki_apps.py)
+  → wiki_client.call("graph", limit=200)        # S3 pull → kit, 또는 HTTP /wiki/graph
+  → knowledge_wiki.wiki_query.graph()
+  → CallToolResult(structured_content={ok, kind:"graph", nodes, edges})
+  → 호스트가 ui/notifications/tool-result 로 viewer iframe에 전달
+  → ui/dist/wiki-viewer.html 이 canvas에 force-directed 그래프로 렌더링
+```
+
+**`graph()` 처리** (`knowledge_wiki/wiki_query.py`):
+
+1. 모든 `.md`를 순회하되 `_schema.md`, `SKILL.md`, `sources/`는 제외합니다. 설명용 예시 링크(`[[slug]]`, `[[A]]` 등)가 가짜 노드가 되는 것을 막기 위해서입니다.
+2. 노드 id는 파일명(slug)입니다. `entities/entra-id.md`와 `metrics/entra-id.md`처럼 slug가 같은 파일은 한 노드로 합치고 `paths`에 모두 기록합니다.
+3. 본문의 `[[대상]]`(`[[a|별칭]]`은 `|` 앞부분)마다 엣지를 만듭니다. 자기 링크, 중복, 대상 페이지가 없는 링크는 버립니다. 엣지가 `limit`(기본 200)에 닿으면 멈춥니다.
+4. 허브(`_index`, `escalations`)를 뺀 연결 요소를 계산해 `group`을 붙입니다. 엔티티 파일이 있는 노드를 먼저 시드로 삼아 덩어리 이름이 엔티티 이름이 되고, 혼자인 노드는 `group`이 빈 문자열입니다.
+
+```json
+{
+  "nodes": [{"id": "entra-id", "path": "entities/entra-id.md",
+             "paths": ["entities/entra-id.md", "metrics/entra-id.md"],
+             "name": "entra-id.md", "kind": "entity", "group": "llm-gateway-poc"}],
+  "edges": [{"from": "entra-id", "to": "app-roles", "from_path": "entities/entra-id.md"}]
+}
+```
+
+`kind`는 `entity`(entities/에 파일 있음) / `hub`(`_index`, `escalations`) / `document`(그 외)입니다. 기존 필드(`id`, `path`, `name`, `from`, `to`, `from_path`)는 유지하고 `paths`, `kind`, `group`만 추가했으므로 HTTP `/wiki/graph`를 쓰는 쪽과 호환됩니다.
+
+**viewer** (`MCP/use-knowledge-wiki/ui/dist/wiki-viewer.html`): `message` 이벤트로 받은 `structuredContent`의 `nodes`/`edges`를 라이브러리 없이 canvas에 그립니다. 노드 크기는 연결 수, 색은 `group`이고 노드를 끌거나 클릭해 이웃을 강조할 수 있습니다.
+
+**한계**: 관계 이름(`sells`, `governed_by` 등)은 엣지에 담기지 않으므로 의미는 `relations/*.md`를 읽어야 합니다. `limit`에 걸리면 순회 순서상 뒤쪽 파일의 엣지가 빠지고, 노드가 수백 개를 넘으면 라벨이 겹칩니다.
 
 ### 7) Anthropic 원본과의 차이 (요약)
 
@@ -689,7 +730,7 @@ Builtin tools 예: `execute_code`, `write_file`, `read_file`, `bash`, `upload_fi
 | 역할 | 사용자별 Knowledge Wiki 조회·검색·증류 트리거 |
 | Transport | Streamable-HTTP (`stateless_http`) — 로컬 `:8011` 또는 AgentCore Runtime |
 | Skills | `skill://my-knowledge-wiki/SKILL.md` — 위키 질의 규칙·도구 안내 |
-| MCP Apps | `ui://knowledge-wiki/viewer.html` — tree/list/read/search/grep/graph 결과용 뷰어 |
+| MCP Apps | `ui://knowledge-wiki/viewer.html` — `wiki_graph` 결과를 그래프로 그리는 뷰어 |
 | 스코프 | `actor_id`(로그인 사용자)별 세션 위키. 비어 있을 때만 기본값 `kyopark2014@gmail.com` |
 
 ### 도구
@@ -698,9 +739,9 @@ Builtin tools 예: `execute_code`, `write_file`, `read_file`, `bash`, `upload_fi
 |------|------|------|
 | `wiki_health` | tool | 저장소 health |
 | `wiki_distill` | tool | extract → resolve → analyze → organize (호스트 FastAPI + Bedrock 필요) |
-| `wiki_tree` / `wiki_list` / `wiki_read` | apps | 트리·목록·페이지 본문 |
-| `wiki_search` / `wiki_grep` | apps | 전문 검색 / 정규식 검색 |
-| `wiki_graph` | apps | wikilink 그래프(nodes/edges) |
+| `wiki_tree` / `wiki_list` / `wiki_read` | tool | 트리·목록·페이지 본문 (JSON 텍스트, UI 없음) |
+| `wiki_search` / `wiki_grep` | tool | 전문 검색 / 정규식 검색 (JSON 텍스트, UI 없음) |
+| `wiki_graph` | app | wikilink 그래프(nodes/edges/group) + 인터랙티브 뷰어 |
 
 경로는 wiki 상대경로입니다(예: `entities/acme.md`, `_index.md`). Agent는 `_index.md` 또는 `wiki_tree`부터 시작하고, 사실에는 `[source \| as-of]`를 유지하며, 없는 페이지는 추측하지 않습니다. `wiki_distill`은 사용자가 재구성/증류를 요청할 때만 호출합니다.
 
