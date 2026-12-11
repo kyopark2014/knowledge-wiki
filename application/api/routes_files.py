@@ -158,12 +158,38 @@ def _build_simple_text_viewer(filename: str, body: str) -> str:
 """
 
 
+def _resolve_wiki_file(user_id: str | None, name: str) -> str | None:
+    """Find a distilled wiki page by file name (wiki root, then sources/)."""
+    import unicodedata
+
+    from application.services.knowledge_wiki_host import ensure_configured
+
+    ensure_configured()
+    from knowledge_wiki.paths import wiki_dir
+
+    safe = unicodedata.normalize("NFC", os.path.basename(name or "").strip())
+    if not safe or safe in {".", ".."}:
+        return None
+    root = Path(wiki_dir(user_id)).resolve()
+    for base in (root, root / "sources"):
+        candidate = (base / safe).resolve()
+        try:
+            candidate.relative_to(root)
+        except ValueError:
+            continue
+        if candidate.is_file():
+            return str(candidate)
+    return None
+
+
 @router.get("/view/{filename:path}")
 async def view_loaded_file(request: Request, filename: str):
     """Open a Load-files attachment from the user's upload directory."""
     user_id = require_user_id(request)
     safe_name = os.path.basename(filename or "").strip()
     path = utils.resolve_session_upload_path(user_id, safe_name)
+    if not path:
+        path = _resolve_wiki_file(user_id, safe_name)
     if not path:
         raise HTTPException(status_code=404, detail="File not found")
 

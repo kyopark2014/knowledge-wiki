@@ -927,7 +927,14 @@ def execute_code(code: str) -> str:
     - WORKING_DIR: absolute path to application directory
     - ARTIFACTS_DIR: absolute path to this user's artifacts ({SESSION_STORAGE_DIR}/{user_id}/artifacts)
     - USER_SKILLS_DIR: absolute path to this user's skills ({SESSION_STORAGE_DIR}/{user_id}/skills)
-    - register_korean_font(): registers Nanum TTF or CID fallback for ReportLab; returns font name str
+    - register_korean_font(): registers Nanum TTF or CID fallback for ReportLab (PDF) only; returns font name str
+
+    matplotlib / networkx charts (Korean text):
+    - The server already sets a Korean-capable font in rcParams (AppleGothic, Apple SD Gothic Neo,
+      NanumGothic, ...). Just draw text normally; do NOT pass fontproperties= or font_family.
+    - Do NOT use register_korean_font()'s return value with matplotlib (e.g. fm.findfont("KoreanFont")
+      falls back to DejaVu Sans and Korean renders as boxes).
+    - Use nx.draw_networkx_labels(...) for labels instead of per-node ax.text with a custom font.
 
     Args:
         code: Python code to execute.
