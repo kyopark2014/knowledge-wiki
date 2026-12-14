@@ -555,6 +555,101 @@ wiki_graph (MCP/use-knowledge-wiki/wiki_apps.py)
 | 질의 | Ask 세션이 Memory Store mount | MCP(S3)/API/`wiki_query` + Agent Skills |
 | 재사용 | 노트북 | `knowledge_wiki/` 패키지 복사 |
 
+
+## Knowledge Wiki MCP 검색 로직
+
+MCP 검색은 벡터 DB·FTS·BM25가 아니라, 사용자 wiki의 `.md`를 순회하는 **단순 부분 문자열 / 정규식 매칭**이다. **벡터 검색이 아니라**, MCP → `wiki_client` → `wiki_query.search`/`grep` → `wiki_fs`로 **마크다운 전수 스캔(부분 문자열 / 정규식)** 이며, 에이전트는 보통 `_index.md` → (필요 시 search/grep) → `wiki_read` 순으로 읽는다.
+
+관련 도구: `wiki_search`(키워드), `wiki_grep`(정규식).
+
+### 코드가 순서대로 거치는 파일
+
+질문 → MCP Host → 아래 경로로 검색이 실행된다.
+
+| 순서 | 파일 | 역할 |
+|------|------|------|
+| 1 | `MCP/use-knowledge-wiki/mcp_server_use_knowledge_wiki.py` | MCP 도구 진입점. `wiki_search` / `wiki_grep`이 `wiki.call(...)`을 호출. `INSTRUCTIONS`에 분석가 읽기 순서 정의 |
+| 2 | `MCP/use-knowledge-wiki/wiki_apps.py` | (그래프 UI 등) Apps 확장. 검색 본체는 아님. `wiki_graph` 텍스트 폴백에서 `wiki_search` 안내 |
+| 3 | `MCP/use-knowledge-wiki/wiki_skills.py` + `skills/my-knowledge-wiki/SKILL.md` | Skills로 ANALYST 읽기 가이드 노출 (`_index.md` → search/grep → read) |
+| 4 | `MCP/use-knowledge-wiki/wiki_client.py` | `call(op, actor_id, ...)` 디스패치. 백엔드 우선순위 아래 참고 |
+| 5 | `knowledge_wiki/wiki_query.py` | **실제 검색 구현** (`search`, `grep`) |
+| 6 | `knowledge_wiki/wiki_fs.py` | `list_md_files`로 `*.md` 목록, `read_text`로 본문 읽기 |
+
+#### `wiki_client.call` 백엔드 우선순위
+
+1. `S3_BUCKET` / `KNOWLEDGE_WIKI_S3_BUCKET` 설정 → S3 `{user}/knowledge-wiki/` pull(TTL 30초 캐시) 후 로컬 kit → `wiki_query`
+2. `KNOWLEDGE_WIKI_API_URL` 설정 → HTTP  
+   - `GET /api/knowledge-wiki/wiki/search?q=...&limit=...`  
+   - `GET /api/knowledge-wiki/wiki/grep?pattern=...&limit=...`  
+   (호스트 API도 결국 동일 `wiki_query` 로직)
+3. 둘 다 없으면 `SESSION_STORAGE_DIR` 로컬 파일시스템 + kit
+
+### 에이전트가 위키를 “읽는” 순서 (INSTRUCTIONS / SKILL)
+
+검색 도구를 쓰기 전후, 모델은 아래 순서를 따른다.
+
+1. `wiki_read("_index.md")` — **Where to start** (~앞 60줄)에서 후보 파일 1~2개 고름
+2. 맵에 이름이 없으면 `wiki_search` / `wiki_grep`으로 hit 목록을 **먼저 나열**
+3. `wiki_read`로 해당 경로만 읽음 (긴 파일은 앞부분·섹션부터, 답 나오면 중단)
+4. 필요 시 그 파일에 대해 `wiki_grep`으로 용어·헤딩 재검색
+5. 사실 인용 `[source | as-of]`, 없으면 `"Not in the wiki"`
+
+진입 프롬프트/가이드 원문:
+
+- `mcp_server_use_knowledge_wiki.py` → `INSTRUCTIONS`
+- `skills/my-knowledge-wiki/SKILL.md` → **How to read the wiki (ANALYST)**
+
+### `wiki_search` (키워드)
+
+구현: `knowledge_wiki/wiki_query.py` → `search()`
+
+1. `query`를 `strip().lower()`
+2. 빈 쿼리면 `{"hits": [], "query": ...}` 즉시 반환
+3. `wiki_fs.list_md_files(root)` — wiki 루트 아래 `*.md`를 **정렬된 `rglob` 순**으로 순회
+4. 각 파일 본문·파일명을 소문자로 비교해 **부분 문자열 포함** 여부 확인 (`q in text` 또는 `q in filename`)
+5. 본문 첫 매칭 위치 기준 앞 80자부터 **총 200자** 스니펫 (줄바꿈 → 공백)
+6. hit: `{path, name, snippet}` — **점수/랭킹 없음**, 순회 순서대로
+7. `limit`(기본 30) 도달 시 중단
+
+MCP 도구 시그니처 (`mcp_server_use_knowledge_wiki.py`):
+
+```text
+wiki_search(query: str, actor_id: str = ..., limit: int = 30) -> str
+```
+
+HTTP 모드일 때 쿼리 파라미터: `q`, `limit`.
+
+### `wiki_grep` (정규식)
+
+구현: `knowledge_wiki/wiki_query.py` → `grep()`
+
+1. `re.compile(pattern, re.IGNORECASE)` — 잘못된 정규식이면 `ValueError`
+2. 모든 `.md`를 순회하며 **줄 단위** `rx.search(line)`
+3. 매칭: `{path, line, text}` (`text`는 줄 앞 300자)
+4. `limit`(기본 50) 도달 시 즉시 반환
+
+MCP 도구 시그니처:
+
+```text
+wiki_grep(pattern: str, actor_id: str = ..., limit: int = 50) -> str
+```
+
+HTTP 모드일 때 쿼리 파라미터: `pattern`, `limit`.
+
+
+### `list_md_files` 순회 규칙
+
+`knowledge_wiki/wiki_fs.py`:
+
+- `root` (또는 `subdir`) 아래 `sorted(base.rglob("*.md"))`
+- 이름이 `.`으로 시작하는 파일 제외
+- 검색/grep은 이 목록 전체를 선형 스캔한다
+
+---
+
+
+
+
 ## Operation Architecture
 
 ```mermaid
