@@ -332,7 +332,7 @@ System 핵심 규칙: 원문은 DATA(인젝션 무시); JSON만 출력(`entities
    - 선택 `index_lines` → `_index.md`에 append
 4. 배치 실패는 `failures`에 넣고, Extract가 전부 실패하면 이후 단계 중단.
 
-**한 줄로**: “문서를 **위키에 처음 입금**한다.”
+**한 줄로**: “문서를 **위키에 처음 입금**합니다.”
 
 ### Resolve
 
@@ -353,7 +353,7 @@ System 핵심 규칙: 위키/소스는 DATA; 최대 `resolve_limit`개만 해소
 2. 각 `resolved` 항목: `answer_lines`를 `entity_slug`(없으면 `resolved-answers`) entity에 merge; 해당 `open_questions/<doc_slug>.md`에서 질문 줄에 `— RESOLVED` 표기.
 3. `unresolvable`/`still_open`은 파일에 강제 삭제하지 않음(모델이 남긴 목록만 파싱).
 
-**한 줄로**: “열린 질문을 **이미 있는 지식으로 회수**한다.”
+**한 줄로**: “열린 질문을 **이미 있는 지식으로 회수**합니다.”
 
 ### Analyze
 
@@ -374,7 +374,7 @@ System 핵심 규칙: 검증·보강만; JSON `entity_updates`/`relation_updates
 2. `append_body` / `append_lines`만 append (`write_entity` 전체 덮어쓰기 없음).
 3. `escalations` → `escalations.md`에 `- …` 줄로 append; `index_lines` → `_index.md` append.
 
-**한 줄로**: “입금된 사실을 **원장(원문)과 대사**한다.”
+**한 줄로**: “입금된 사실을 **원장(원문)과 대사**합니다.”
 
 ### Organize
 
@@ -397,7 +397,7 @@ System 핵심 규칙: JSON `index_md`/`skill_md`/`escalations_md`/`merges`/`chan
 4. `wiki_fs.sweep_stubs`로 깨진 링크·스텁 후처리; `changes` + sweep 결과를 `DistillResult.changes`에 기록.
 5. 호스트는 distill 성공 후 S3 `/{user}/knowledge-wiki/`로 트리 publish(AgentCore MCP 조회용).
 
-**한 줄로**: “위키를 **목록·이용 안내·서가 정리**까지 끝내 질의 가능한 상태로 만든다.”
+**한 줄로**: “위키를 **목록·이용 안내·서가 정리**까지 끝내 질의 가능한 상태로 만듭니다.”
 
 | 단계 | 병렬? | System 프롬프트 | User에 넣는 것 | kit가 쓰는 필드 |
 |------|-------|-----------------|----------------|-----------------|
@@ -558,13 +558,13 @@ wiki_graph (MCP/use-knowledge-wiki/wiki_apps.py)
 
 ## Knowledge Wiki MCP 검색 로직
 
-MCP 검색은 벡터 DB·FTS·BM25가 아니라, 사용자 wiki의 `.md`를 순회하는 **단순 부분 문자열 / 정규식 매칭**이다. **벡터 검색이 아니라**, MCP → `wiki_client` → `wiki_query.search`/`grep` → `wiki_fs`로 **마크다운 전수 스캔(부분 문자열 / 정규식)** 이며, 에이전트는 보통 `_index.md` → (필요 시 search/grep) → `wiki_read` 순으로 읽는다.
+MCP 검색은 벡터 DB·FTS·BM25가 아니라, 사용자 wiki의 `.md`를 순회하는 **단순 부분 문자열 / 정규식 매칭**입니다. **벡터 검색이 아니라**, MCP → `wiki_client` → `wiki_query.search`/`grep` → `wiki_fs`로 **마크다운 전수 스캔(부분 문자열 / 정규식)** 이며, 에이전트는 보통 `_index.md` → (필요 시 search/grep) → `wiki_read` 순으로 읽습니다.
 
 관련 도구: `wiki_search`(키워드), `wiki_grep`(정규식).
 
 ### 코드가 순서대로 거치는 파일
 
-질문 → MCP Host → 아래 경로로 검색이 실행된다.
+질문 → MCP Host → 아래 경로로 검색이 실행됩니다.
 
 | 순서 | 파일 | 역할 |
 |------|------|------|
@@ -586,7 +586,7 @@ MCP 검색은 벡터 DB·FTS·BM25가 아니라, 사용자 wiki의 `.md`를 순�
 
 ### 에이전트가 위키를 “읽는” 순서 (INSTRUCTIONS / SKILL)
 
-검색 도구를 쓰기 전후, 모델은 아래 순서를 따른다.
+검색 도구를 쓰기 전후, 모델은 아래 순서를 따릅니다.
 
 1. `wiki_read("_index.md")` — **Where to start** (~앞 60줄)에서 후보 파일 1~2개 고름
 2. 맵에 이름이 없으면 `wiki_search` / `wiki_grep`으로 hit 목록을 **먼저 나열**
@@ -643,7 +643,7 @@ HTTP 모드일 때 쿼리 파라미터: `pattern`, `limit`.
 
 - `root` (또는 `subdir`) 아래 `sorted(base.rglob("*.md"))`
 - 이름이 `.`으로 시작하는 파일 제외
-- 검색/grep은 이 목록 전체를 선형 스캔한다
+- 검색/grep은 이 목록 전체를 선형 스캔합니다
 
 ---
 
