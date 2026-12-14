@@ -32,6 +32,7 @@ import {
   getSidebarWidth,
   setSidebarWidth as persistSidebarWidth,
 } from "./sidebarSettings";
+import { dismissMcpAppFullscreen } from "./mcpAppDisplay";
 
 type DrawerKind = "skill" | "mcp" | "model" | "appearance" | null;
 
@@ -484,6 +485,7 @@ export default function App() {
 
   function handleNewTask() {
     if (!config) return;
+    dismissMcpAppFullscreen();
     setView("chat");
     messagesLoadingClaimRef.current = null;
     setMessagesLoadingTaskId(null);
@@ -494,6 +496,7 @@ export default function App() {
   }
 
   async function handleSelectTask(id: string) {
+    dismissMcpAppFullscreen();
     setView("chat");
     setActiveTaskId(id);
     setSidebarOpen(false);
@@ -963,6 +966,7 @@ export default function App() {
         onOpenDashboard={
           config?.is_admin
             ? () => {
+                dismissMcpAppFullscreen();
                 setView("dashboard");
                 setSidebarOpen(false);
               }
