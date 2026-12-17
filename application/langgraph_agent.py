@@ -1111,7 +1111,11 @@ def upload_file_to_s3(filepath: str) -> str:
             )
         lines.append(
             "For .md/.json/.csv prefer the View URL in the reply "
-            "(in-app viewer). Use Download for direct file save."
+            "(in-app viewer). "
+            "For images shown in chat (.png/.jpg/.gif/.webp), embed the "
+            "Download URL in markdown: ![alt](Download URL). "
+            "Do not put the View URL or a local artifacts/ path in an image. "
+            "Use Download for direct file save as well."
         )
         return "\n".join(lines)
     except Exception as e:
@@ -1672,8 +1676,11 @@ def get_model_context_window(
         )
     ):
         return 1_000_000
+    # AWS Bedrock Astra model cards: 1,050,000 context window.
+    if "astra" in mid and ("gpt-6" in mid or "openai" in mid):
+        return 1_050_000
     if "openai" in mid or "gpt-" in mid or (model_type or "") == "openai":
-        # Codex bundled catalog default-ish window.
+        # GPT-5.x / Sol·Terra·Luna short-context class (Bedrock pricing boundary).
         return 272_000
     if (model_type or "") in ("nova", "ergo"):
         return 300_000
