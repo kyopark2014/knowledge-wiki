@@ -692,7 +692,6 @@ The system prompt includes only skill **names and descriptions** as XML; detaile
 ```text
 skills/
 ├── docx/
-├── last30days/
 ├── pdf/
 ├── ppt-translator/
 └── pptx/
@@ -702,7 +701,6 @@ skills/
 |------|------|
 | pdf / docx / pptx | Document create · edit |
 | ppt-translator | PPT translation |
-| last30days | Research topics from the last 30 days |
 
 Behavior is owned by `SkillManager` in [skill.py](./application/skill.py). The skill list chosen on a Web UI Task is passed through `build_skill_prompt()` into the system prompt.
 

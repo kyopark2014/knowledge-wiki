@@ -787,7 +787,6 @@ application/
 ```text
 skills/
 ├── docx/
-├── last30days/
 ├── pdf/
 ├── ppt-translator/
 └── pptx/
@@ -797,7 +796,6 @@ skills/
 |------|------|
 | pdf / docx / pptx | 문서 생성·편집 |
 | ppt-translator | PPT 번역 |
-| last30days | 최근 30일 토픽 리서치 |
 
 동작은 [skill.py](./application/skill.py)의 `SkillManager`가 담당합니다. Web UI Task에서 고른 skill 목록이 `build_skill_prompt()` → 시스템 프롬프트로 전달됩니다.
 
