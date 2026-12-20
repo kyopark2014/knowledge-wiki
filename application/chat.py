@@ -2144,8 +2144,6 @@ async def create_agent(
     for server_name in (
         "memory",
         "graph memory",
-        "imageGeneration",
-        "image_generation",
     ):
         params = server_params.get(server_name)
         if params and params.get("transport") == "stdio":
