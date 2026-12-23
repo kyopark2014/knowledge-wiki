@@ -23,7 +23,7 @@ ROOT = Path(__file__).resolve().parent
 project_name = "knowledge-wiki"
 region = "us-west-2"
 AGENTCORE_GATEWAY_REGION = "us-west-2"
-AGENTCORE_WEBSEARCH_GATEWAY_NAME = "managed-agent"
+AGENTCORE_WEBSEARCH_GATEWAY_NAME = "agent-gateway"
 cloudfront_comment = "CloudFront-for-rag-project"
 oai_comment = f"OAI for {project_name}"
 LLM_GATEWAY_KEY_SECRET_NAME = f"{project_name}/llm-gateway-key"
@@ -338,12 +338,12 @@ def delete_agentcore_memory() -> bool:
 
 
 def delete_agentcore_websearch_gateway(skip_confirmation: bool = False) -> bool:
-    """Delete AgentCore managed-agent gateway (websearch target) and its targets.
+    """Delete AgentCore agent-gateway gateway (websearch target) and its targets.
 
     Returns True when the gateway was deleted or did not exist.
     Returns False when the user declined deletion or deletion failed.
     """
-    logger.info("[2/6] Deleting AgentCore managed-agent gateway")
+    logger.info("[2/6] Deleting AgentCore agent-gateway gateway")
 
     gateway_id = None
     try:
@@ -370,11 +370,11 @@ def delete_agentcore_websearch_gateway(skip_confirmation: bool = False) -> bool:
             print("This includes ALL targets on the shared gateway (websearch + use-vault if present).")
             print("=" * 60)
             response = input(
-                "\nDelete AgentCore managed-agent gateway (shared websearch)? (yes/no) [no]: "
+                "\nDelete AgentCore agent-gateway gateway (shared websearch)? (yes/no) [no]: "
             ).strip().lower()
             if response != "yes":
                 logger.info(
-                    "  Skipping managed-agent gateway deletion (default: no)."
+                    "  Skipping agent-gateway gateway deletion (default: no)."
                 )
                 return False
 

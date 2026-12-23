@@ -24,7 +24,7 @@ ROOT = Path(__file__).resolve().parent
 project_name = "knowledge-wiki"  # at least 3 characters
 region = "us-west-2"
 AGENTCORE_GATEWAY_REGION = "us-west-2"
-AGENTCORE_WEBSEARCH_GATEWAY_NAME = "managed-agent"
+AGENTCORE_WEBSEARCH_GATEWAY_NAME = "agent-gateway"
 AGENTCORE_WEBSEARCH_TARGET_NAME = "websearch"
 cloudfront_comment = "CloudFront-for-rag-project"
 oai_comment = f"OAI for {project_name}"
@@ -837,7 +837,7 @@ def _ensure_websearch_gateway_target(gateway_id: str) -> str:
 
 
 def get_or_create_agentcore_websearch_gateway(gateway_service_role_arn: str) -> Dict[str, str]:
-    """Create managed-agent gateway with the managed web-search connector in us-west-2."""
+    """Create agent-gateway gateway with the managed web-search connector in us-west-2."""
     logger.info("[5/6] Creating AgentCore Web Search gateway")
 
     gateway_id = None
