@@ -1722,7 +1722,7 @@ def get_tool_info(tool_name, tool_content):
     urls = []
     content = ""
     
-    # aws document
+    # aws-document
     if tool_name == "search_documentation":
         try:
             # tool_content가 리스트인 경우 처리 (예: [{'type': 'text', 'text': '...'}])
@@ -2003,7 +2003,7 @@ def append_tool_guidance_to_prompt(
             f"검색이 필요한 경우에 {', '.join(parallel_tools)}을 이용해 병렬로 조회하세요."
         )
 
-    if "aws documentation" in selected:
+    if "aws-document" in selected:
         extras.append(
             "aws와 관련된 내용이 있다면, search_documentation tool을 이용해 필요한 정보를 수집하세요."
         )

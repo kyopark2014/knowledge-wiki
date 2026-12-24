@@ -304,7 +304,7 @@ def get_context_acl_user() -> str:
     
 def load_config(mcp_type):
     # Display-name aliases (aligned with agentic-work mcp.list)
-    if mcp_type == "aws documentation":
+    if mcp_type == "aws-document":
         mcp_type = "aws_documentation"
     elif mcp_type == "trade info":
         mcp_type = "trade_info"
