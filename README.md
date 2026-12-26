@@ -711,7 +711,7 @@ flowchart TB
 | Agent | `langgraph_agent` + MCP/Skills | ReAct 루프, checkpoint |
 | 이미지 | `build_human_message_with_files` | 멀티모달 HumanMessage로 이미지 전달 |
 | Knowledge Wiki | `api/routes_knowledge_wiki.py` + MCP `use-knowledge-wiki` | 문서 업로드·증류·위키 조회 |
-| Memory | Sidebar Memory 토글 + MCP `memory` | AgentCore Memory 저장/조회 |
+| Memory | Sidebar Memory 토글 (내장 `recall_memory` 도구) | AgentCore Memory 저장/조회 |
 
 ## Web UI
 
@@ -743,7 +743,7 @@ flowchart TB
 - **Model** — Bedrock / Mantle 모델 표시명
 - **Skills** — `application/skills.list` 기반 체크리스트
 - **MCP servers** — `application/mcp.list` 기반 체크리스트
-- **Memory** — 켜면 대화 저장 + `memory` MCP 자동 연결
+- **Memory** — 켜면 대화 저장 + 내장 `recall_memory` 도구 등록
 - **Guardrail** — 설정된 경우 Bedrock Guardrail 적용
 
 기본 Skill/MCP는 `config.json`의 `default_skills`, `default_mcp_servers`에 저장되며 Web UI에서 변경할 수 있습니다.

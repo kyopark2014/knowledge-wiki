@@ -436,20 +436,6 @@ def load_config(mcp_type):
             }
         }
 
-    elif mcp_type == "memory":
-        return {
-            "mcpServers": {
-                "memory": {
-                    "command": "python",
-                    "args": [f"{workingDir}/mcp_server_memory.py"],
-                    "env": {
-                        "PYTHONPATH": workingDir,
-                        # AGENTCORE_USER_ID is injected at runtime in langgraph_agent.create_agent()
-                    },
-                }
-            }
-        }
-
     elif mcp_type == "outlook":
         secret_name = f"outlook-mcp-user-email"
         secret_value = json.loads(get_secret_value(secret_name))

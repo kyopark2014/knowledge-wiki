@@ -2,7 +2,6 @@
   "MCP": [
     "websearch",
     "aws-document",
-    "memory",
     "korea-weather",
     "excalidraw",
     "use-knowledge-wiki"
