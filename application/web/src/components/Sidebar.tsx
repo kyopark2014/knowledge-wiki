@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { api } from "../api";
 import { formatBrandTitle } from "../formatBrandTitle";
 import { useTheme } from "../hooks/useTheme";
@@ -94,6 +94,7 @@ export function Sidebar({
   const [llmGatewayOpen, setLlmGatewayOpen] = useState(false);
   const [knowledgeWikiOpen, setKnowledgeWikiOpen] = useState(false);
   const [settingsExpanded, setSettingsExpanded] = useState(false);
+  const [settingsMenuMaxHeight, setSettingsMenuMaxHeight] = useState<number | undefined>();
   const { theme, setTheme } = useTheme();
   const skills = activeTask?.skills ?? config?.default_skills ?? [];
   const mcpServers = activeTask?.mcp_servers ?? config?.default_mcp_servers ?? [];
@@ -143,6 +144,25 @@ export function Sidebar({
     onPatchTask,
   ]);
 
+
+  useLayoutEffect(() => {
+    if (!settingsExpanded) {
+      setSettingsMenuMaxHeight(undefined);
+      return;
+    }
+
+    function updateSettingsMenuMaxHeight() {
+      const section = settingsSectionRef.current;
+      if (!section) return;
+      const top = section.getBoundingClientRect().top;
+      setSettingsMenuMaxHeight(Math.max(160, Math.floor(top - 16)));
+    }
+
+    updateSettingsMenuMaxHeight();
+    window.addEventListener("resize", updateSettingsMenuMaxHeight);
+    return () => window.removeEventListener("resize", updateSettingsMenuMaxHeight);
+  }, [settingsExpanded]);
+
   useEffect(() => {
     if (!settingsExpanded) return;
 
@@ -157,8 +177,16 @@ export function Sidebar({
       collapseSettings();
     }
 
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") collapseSettings();
+    }
+
     document.addEventListener("mousedown", onPointerDown);
-    return () => document.removeEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
   }, [settingsExpanded, onCloseDrawer]);
 
 
@@ -261,7 +289,6 @@ export function Sidebar({
 
   function handleDrawerClose() {
     onCloseDrawer();
-    setSettingsExpanded(false);
   }
 
 
@@ -486,13 +513,15 @@ export function Sidebar({
         >
           <button
             type="button"
-            className="section-toggle"
+            className={`section-toggle${settingsExpanded ? " is-active" : ""}`}
             aria-expanded={settingsExpanded}
+            aria-haspopup="menu"
             onClick={() => {
               if (settingsExpanded) {
                 collapseSettings();
                 return;
               }
+              setBrandMenuOpen(false);
               onCloseDrawer();
               setSettingsExpanded(true);
             }}
@@ -502,7 +531,12 @@ export function Sidebar({
             <ChevronIcon className="section-chevron" />
           </button>
           {settingsExpanded && (
-            <div className="sidebar-section-body">
+            <div
+              className="sidebar-section-body sidebar-settings-menu"
+              role="menu"
+              aria-label="Settings"
+              style={settingsMenuMaxHeight ? { maxHeight: settingsMenuMaxHeight } : undefined}
+            >
               <button
                 ref={skillBtnRef}
                 type="button"
