@@ -1,11 +1,7 @@
-export function formatBrandTitle(projectName: string, userId?: string | null): string {
-  const cleaned = projectName.replace(/-/g, " ").trim();
-  const base = !cleaned
-    ? "Agent"
-    : cleaned
-        .split(/\s+/)
-        .map((word) => word.charAt(0).toUpperCase() + word.slice(1).toLowerCase())
-        .join(" ");
+const BRAND_TITLE = "Knowledge Wiki";
+
+// The display title is fixed; projectName stays an infrastructure identifier.
+export function formatBrandTitle(_projectName: string, userId?: string | null): string {
   const id = userId?.trim();
-  return id ? `${base} (${id})` : base;
+  return id ? `${BRAND_TITLE} (${id})` : BRAND_TITLE;
 }
